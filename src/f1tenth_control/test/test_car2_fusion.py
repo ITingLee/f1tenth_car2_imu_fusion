@@ -1,5 +1,6 @@
 """ROS-independent regression tests of actual callback/math bodies (not DDS tests)."""
 import ast
+import copy
 import math
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ def load(filename, names):
     return env
 
 
-fusion = load('fusion_inputs.py', ['GyroCalibration', 'rotation_matrix', 'FusionInputs'])
+fusion = load('fusion_inputs.py', ['GyroCalibration', 'rotation_matrix', 'gyro_to_si', 'FusionInputs'])
 D = load('disparity_extender.py', ['DisparityExtender'])['DisparityExtender']
 
 
@@ -157,3 +158,143 @@ def test_noisy_gyro_does_not_calibrate():
     for i in range(100):
         c.add(i*.05, .1 if i % 2 else -.1, True)
     assert c.bias is None
+
+
+# Message doubles exercise full input callbacks, not just the helper formulas.
+def imu_output():
+    return NS(header=None, orientation_covariance=[0.]*9,
+              linear_acceleration_covariance=[0.]*9, angular_velocity=NS(z=0.),
+              angular_velocity_covariance=[0.]*9)
+
+
+fusion.update(copy=copy, Imu=imu_output, Time=lambda: None,
+              TransformException=LookupError)
+
+
+def bridge():
+    b = fusion['FusionInputs'].__new__(fusion['FusionInputs'])
+    b.p = dict(imu_frame_override='', gyro_units='rad_s', base_frame='base_link',
+               sensor_timeout=.3, gyro_variance_floor=.0025, wheel_variance_floor=.04)
+    b.imu_frame_seen = None
+    b.last_stamp = {}
+    b.last_arrival = {'odom': time.monotonic()}
+    b.velocity = 0.
+    b.odom_rate = 0.
+    b.cal = fusion['GyroCalibration']()
+    b.cal.bias = .01
+    b.warn = lambda reason: None
+    b.get_logger = lambda: NS(info=lambda message: None)
+    b.stamp_valid = lambda msg, key: msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
+    b.tf = NS(lookup_transform=lambda base, child, stamp:
+              NS(transform=NS(rotation=NS(x=0., y=0., z=0., w=1.))))
+    b.imu_pub = NS(publish=lambda msg: setattr(b, 'imu_output', msg))
+    b.odom_pub = NS(publish=lambda msg: setattr(b, 'odom_output', msg))
+    return b
+
+
+def imu_message(frame='base_link', z=1., stamp=10.):
+    return NS(header=NS(frame_id=frame, stamp=NS(sec=int(stamp), nanosec=int((stamp%1)*1e9))),
+              angular_velocity=NS(x=0., y=0., z=z),
+              angular_velocity_covariance=[1., 0., 0., 0., 1., 0., 0., 0., 1.])
+
+
+def test_degrees_conversion_and_covariance():
+    g, cov = fusion['gyro_to_si']([0, 0, 90], np.eye(3)*4, 'deg_s')
+    assert abs(g[2]-math.pi/2) < 1e-12
+    assert abs(cov[2, 2]-4*(math.pi/180)**2) < 1e-12
+
+
+def test_bad_units_rejected():
+    try:
+        fusion['gyro_to_si']([0, 0, 1], np.eye(3), 'guess')
+    except ValueError:
+        return
+    assert False, 'Unknown units must fail explicitly'
+
+
+def test_empty_frame_without_override_rejected():
+    b = bridge()
+    b.imu_cb(imu_message(frame=''))
+    assert not hasattr(b, 'imu_output')
+    assert 'imu' not in b.last_arrival
+
+
+def test_empty_frame_with_verified_override_and_degrees():
+    b = bridge()
+    b.p.update(imu_frame_override='verified_imu', gyro_units='deg_s')
+    b.imu_cb(imu_message(frame='', z=90.))
+    assert abs(b.imu_output.angular_velocity.z-(math.pi/2-.01)) < 1e-12
+    assert b.imu_frame_seen == 'verified_imu'
+    assert b.imu_output.header.frame_id == 'base_link'
+
+
+def test_override_does_not_replace_nonempty_header():
+    b = bridge()
+    b.p['imu_frame_override'] = 'unused'
+    b.imu_cb(imu_message(frame='real_imu'))
+    assert b.imu_frame_seen == 'real_imu'
+
+
+def test_frame_change_does_not_reuse_calibration():
+    b = bridge()
+    b.imu_cb(imu_message())
+    old = b.imu_output
+    stamp = b.last_stamp['imu']
+    b.imu_cb(imu_message(frame='different_imu', stamp=11.))
+    assert b.imu_output is old
+    assert b.last_stamp['imu'] == stamp
+
+
+def test_unavailable_gyro_rejected():
+    b = bridge()
+    m = imu_message()
+    m.angular_velocity_covariance[0] = -1.
+    b.imu_cb(m)
+    assert not hasattr(b, 'imu_output')
+
+
+def test_unknown_covariance_uses_variance_floor():
+    b = bridge()
+    b.p['gyro_units'] = 'deg_s'
+    m = imu_message()
+    m.angular_velocity_covariance = [0.]*9
+    b.imu_cb(m)
+    assert b.imu_output.angular_velocity_covariance[8] == .0025
+
+
+def test_full_callback_rotates_source_y_into_body_z():
+    b = bridge()
+    b.p['gyro_units'] = 'deg_s'
+    b.tf = NS(lookup_transform=lambda *args:
+              NS(transform=NS(rotation=NS(x=math.sin(math.pi/4), y=0., z=0., w=math.cos(math.pi/4)))))
+    m = imu_message(frame='sideways_imu', z=0.)
+    m.angular_velocity.y = 90.
+    b.imu_cb(m)
+    assert abs(b.imu_output.angular_velocity.z-(math.pi/2-.01)) < 1e-12
+
+
+def test_degrees_input_calibration_in_radians():
+    b = bridge()
+    b.p['gyro_units'] = 'deg_s'
+    b.cal = fusion['GyroCalibration'](duration=.1, min_samples=3)
+    for i in range(4):
+        b.imu_cb(imu_message(z=.01*180/math.pi, stamp=10+i*.05))
+    assert abs(b.cal.bias-.01) < 1e-12
+    assert abs(b.imu_output.angular_velocity.z) < 1e-12
+
+
+def test_wheel_covariance_floor_and_body_frame():
+    b = bridge()
+    m = NS(header=NS(stamp=NS(sec=10, nanosec=0)), child_frame_id='base_link',
+           twist=NS(twist=NS(linear=NS(x=.2, y=0.), angular=NS(z=.1)), covariance=[0.]*36))
+    b.odom_cb(m)
+    assert b.odom_output.twist.covariance[0] == .04
+    assert m.twist.covariance[0] == 0.
+
+
+def test_wrong_wheel_child_frame_rejected():
+    b = bridge()
+    m = NS(header=NS(stamp=NS(sec=10, nanosec=0)), child_frame_id='wrong',
+           twist=NS(twist=NS(linear=NS(x=.2, y=0.), angular=NS(z=.1)), covariance=[0.]*36))
+    b.odom_cb(m)
+    assert not hasattr(b, 'odom_output')

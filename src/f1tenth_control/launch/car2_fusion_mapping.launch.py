@@ -7,6 +7,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -14,10 +15,16 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('imu_topic', description='Required: verified car2 sensor_msgs/msg/Imu topic'),
         DeclareLaunchArgument('odom_topic', default_value='/odom'),
+        DeclareLaunchArgument('imu_frame_override', default_value='',
+                              description='Use only for empty IMU header.frame_id; verified mounting TF required'),
+        DeclareLaunchArgument('gyro_units', default_value='rad_s', choices=['rad_s', 'deg_s'],
+                              description='Verify the installed driver units; some VESC drivers use deg/s'),
         DeclareLaunchArgument('start_controller', default_value='false'),
         Node(package='f1tenth_control', executable='fusion_inputs', output='screen',
-             parameters=[{'imu_topic': LaunchConfiguration('imu_topic'),
-                          'odom_topic': LaunchConfiguration('odom_topic')}]),
+             parameters=[{'imu_topic': ParameterValue(LaunchConfiguration('imu_topic'), value_type=str),
+                          'odom_topic': ParameterValue(LaunchConfiguration('odom_topic'), value_type=str),
+                          'imu_frame_override': ParameterValue(LaunchConfiguration('imu_frame_override'), value_type=str),
+                          'gyro_units': ParameterValue(LaunchConfiguration('gyro_units'), value_type=str)}]),
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
              output='screen', parameters=[os.path.join(share, 'config', 'car2_ekf.yaml')]),
         # Use the installed official launch so lifecycle activation matches the ROS release.

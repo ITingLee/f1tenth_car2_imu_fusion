@@ -30,6 +30,15 @@ def rotation_matrix(q):
                      [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
 
 
+def gyro_to_si(velocity, covariance, units):
+    """Convert explicit input units; angular covariance scales by scale squared."""
+    scales = {'rad_s': 1.0, 'deg_s': math.pi / 180.0}
+    if units not in scales:
+        raise ValueError('gyro_units must be rad_s or deg_s')
+    scale = scales[units]
+    return np.asarray(velocity, dtype=float)*scale, np.asarray(covariance, dtype=float)*scale*scale
+
+
 class GyroCalibration:
     def __init__(self, duration=2.0, min_samples=40):
         self.duration = duration
@@ -65,6 +74,7 @@ class FusionInputs(Node):
     def __init__(self):
         super().__init__('fusion_inputs')
         defaults = dict(imu_topic='', odom_topic='/odom', base_frame='base_link',
+                        imu_frame_override='', gyro_units='rad_s',
                         sensor_timeout=0.3, stamp_tolerance=0.3,
                         gyro_variance_floor=0.0025, wheel_variance_floor=0.04)
         for key, value in defaults.items():
@@ -75,6 +85,9 @@ class FusionInputs(Node):
         for key in ('sensor_timeout', 'stamp_tolerance', 'gyro_variance_floor', 'wheel_variance_floor'):
             if not math.isfinite(self.p[key]) or self.p[key] <= 0:
                 raise ValueError(f'{key} must be positive and finite')
+        if self.p['gyro_units'] not in ('rad_s', 'deg_s'):
+            raise ValueError('gyro_units must be rad_s or deg_s')
+        self.imu_frame_seen = None
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.cal = GyroCalibration()
@@ -93,6 +106,7 @@ class FusionInputs(Node):
         self.create_subscription(Odometry, '/odometry/filtered', self.filtered_cb, qos_profile_sensor_data)
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.05, self.health, clock=self.steady)
+        self.get_logger().info(f'IMU input units={self.p["gyro_units"]}; blank-frame override={self.p["imu_frame_override"] or "unset"}')
         self.get_logger().info('Hold car completely still for >=2 seconds; waiting for wheel odom + mounting TF + gyro.')
 
     def warn(self, reason):
@@ -138,14 +152,19 @@ class FusionInputs(Node):
         t = self.stamp_valid(msg, 'imu')
         if t is None:
             return
-        if not msg.header.frame_id or msg.angular_velocity_covariance[0] < 0:
-            self.warn('IMU needs frame_id and available angular velocity.')
+        frame = msg.header.frame_id or self.p['imu_frame_override']
+        if not frame or msg.angular_velocity_covariance[0] < 0:
+            self.warn('IMU needs angular velocity and frame_id. For a blank header only, set imu_frame_override to the VERIFIED mounting frame.')
+            return
+        if self.imu_frame_seen is not None and frame != self.imu_frame_seen:
+            self.warn('IMU frame changed. Rejecting data; restart fusion after checking the sensor.')
             return
         g = np.array([msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z])
         cov = np.array(msg.angular_velocity_covariance).reshape(3, 3)
         if not np.all(np.isfinite(g)) or not np.all(np.isfinite(cov)):
             self.warn('Invalid gyro/covariance.')
             return
+        g, cov = gyro_to_si(g, cov, self.p['gyro_units'])
         if np.all(cov == 0):
             cov = np.eye(3)*self.p['gyro_variance_floor']
         if not np.allclose(cov, cov.T) or np.min(np.linalg.eigvalsh(cov)) < -1e-9:
@@ -153,14 +172,15 @@ class FusionInputs(Node):
             return
         try:
             # IMU mounting is rigid. Latest TF avoids extrapolation on static mount chains.
-            if msg.header.frame_id == self.p['base_frame']:
+            if frame == self.p['base_frame']:
                 rot = np.eye(3)
             else:
-                mount = self.tf.lookup_transform(self.p['base_frame'], msg.header.frame_id, Time())
+                mount = self.tf.lookup_transform(self.p['base_frame'], frame, Time())
                 rot = rotation_matrix(mount.transform.rotation)
         except (TransformException, ValueError) as exc:
             self.warn(f'Missing/invalid IMU mounting TF: {exc}')
             return
+        self.imu_frame_seen = frame
         g = rot @ g
         cov = rot @ cov @ rot.T
         stationary = self.fresh('odom') and self.velocity < 0.02 and self.odom_rate < 0.03
