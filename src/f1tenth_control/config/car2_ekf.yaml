@@ -1,0 +1,24 @@
+ekf_filter_node:
+  ros__parameters:
+    frequency: 30.0
+    sensor_timeout: 0.3
+    two_d_mode: true
+    publish_tf: true
+    print_diagnostics: true
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+    transform_time_offset: 0.0
+    transform_timeout: 0.0
+    odom0: /fusion/wheel_odom
+    # x y z roll pitch yaw vx vy vz vroll vpitch vyaw ax ay az
+    # Wheel vx only: do not reuse integrated wheel heading/pose as independent data.
+    odom0_config: [false, false, false, false, false, false, true, false, false, false, false, false, false, false, false]
+    odom0_queue_size: 5
+    odom0_differential: false
+    imu0: /fusion/imu
+    imu0_config: [false, false, false, false, false, false, false, false, false, false, false, true, false, false, false]
+    imu0_queue_size: 10
+    imu0_differential: false
+    imu0_remove_gravitational_acceleration: false

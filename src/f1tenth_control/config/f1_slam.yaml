@@ -1,0 +1,29 @@
+slam_toolbox:
+  ros__parameters:
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_link
+    scan_topic: /scan
+    mode: mapping
+    scan_queue_size: 1
+    transform_timeout: 0.2
+    tf_buffer_duration: 30.0
+
+    # Grid resolution; map quality and loop closure still need validation.
+    resolution: 0.02
+    max_laser_range: 4.5
+    minimum_travel_distance: 0.05
+    minimum_travel_heading: 0.05
+    map_update_interval: 0.5
+
+    # SLAM consumes odom -> base_link TF from EKF, not the raw odom topic.
+    do_loop_closing: true
+    loop_search_maximum_distance: 6.0
+    loop_match_minimum_chain_size: 4
+    loop_match_maximum_variance_coarse: 4.0
+    loop_match_minimum_response_coarse: 0.35
+    loop_match_minimum_response_fine: 0.45
+
+    correlation_search_space_dimension: 0.5
+    correlation_search_space_resolution: 0.01
+    correlation_search_space_smear_deviation: 0.05
