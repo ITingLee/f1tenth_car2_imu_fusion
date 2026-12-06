@@ -1,0 +1,135 @@
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import LaserScan
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from scipy.spatial.transform import Rotation as R
+from ackermann_msgs.msg import AckermannDriveStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped
+import time
+from controller.mppi import MPPI
+from controller.gpu_mppi import GPUMPPI
+import matplotlib.pyplot as plt
+from rclpy.signals import SignalHandlerOptions
+
+class ControllerNode(Node):
+    def __init__(self):
+        super().__init__('controller')
+        self.get_logger().info('Controller Node Initialized')
+        self.mppi_ctrl = GPUMPPI()
+        self.odom_sub = self.create_subscription(Odometry, '/ego_racecar/odom', self.process_odom, 10)
+        self.lidar_sub = self.create_subscription(LaserScan, '/ego_racecar/scan', self.process_scan, 10)
+        self.ctrl_pub = self.create_publisher(AckermannDriveStamped, '/ego_racecar/drive', 10)
+        self.reset_state_sub = self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.reset_pose, 10)
+        self.timer_period = 0.03 # 20Hz timer for the controller
+        self.timer = self.create_timer(self.timer_period, self.controller_execute)
+        self.scan1 = False
+        self.odom1 = False
+
+    def publish_stop(self):
+        msg = AckermannDriveStamped()
+        msg.drive.steering_angle = 0.0
+        msg.drive.speed = 0.0
+        self.ctrl_pub.publish(msg)
+
+    def process_scan(self, msg):
+        if not self.scan1:
+            self.get_logger().info('Saw a scan!')
+            self.scan1 = True
+        self.mppi_ctrl.save_scan(msg)
+        
+    def reset_pose(self, msg):
+        r = R.from_quat([msg.pose.pose.orientation.x,
+                        msg.pose.pose.orientation.y,
+                        msg.pose.pose.orientation.z,
+                        msg.pose.pose.orientation.w])
+        rpy = r.as_euler('xyz', degrees=False)
+        x = msg.pose.pose.point.x
+        y = msg.pose.pose.point.y
+        self.mppi_ctrl.reset_pose([x, y, rpy[2]])
+
+
+    def process_odom(self, msg):
+        if not self.odom1:
+            self.get_logger().info('Saw an odom!')
+            self.odom1 = True
+        self.mppi_ctrl.set_odom(msg)
+        
+    def controller_execute(self):
+        (v, delta) = self.mppi_ctrl.execute()
+        msg = AckermannDriveStamped()
+        msg.drive.steering_angle = delta
+        msg.drive.speed = v
+        self.ctrl_pub.publish(msg)
+
+    def print_results(self):
+        controls = self.mppi_ctrl.logging
+        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, t = zip(*controls)
+        t = [t_i- t[0] for t_i in t]
+        fig, ((ax1, ax2), (ax3, ax4), (ax5, ax6), (ax7, ax8)) = plt.subplots(4, 2, sharex=True)
+        # Top graph: X vs. Time
+        ax1.plot(t, v, marker='o', color='tab:blue')
+        ax1.set_title('V over Time')
+        ax1.set_ylabel('V')
+        ax1.grid(True)
+
+        # Bottom graph: Y over Time
+        ax2.plot(t, delta, marker='s', color='tab:orange')
+        ax2.set_title('Steering Angle over Time')
+        ax2.set_xlabel('Time')
+        ax2.set_ylabel('Steering Angle')
+        ax2.grid(True)
+
+        # Bottom graph: ESS over Time
+        ax3.plot(t, ess, marker='s', color='tab:pink')
+        ax3.set_title('ESS over Time')
+        ax3.set_xlabel('Time')
+        ax3.set_ylabel('ESS')
+        ax3.grid(True)
+
+        # Bottom graph: Y over Time
+        ax4.plot(t, lat_cost, marker='s', color='tab:green')
+        ax4.set_title('Lat Cost over Time')
+        ax4.set_xlabel('Time')
+        ax4.set_ylabel('Lat Cost')
+        ax4.grid(True)
+        # Bottom graph: Y over Time
+        ax5.plot(t, progress_cost, marker='s', color='tab:red')
+        ax5.set_title('Progress Cost over Time')
+        ax5.set_xlabel('Time')
+        ax5.set_ylabel('Progress Cost')
+        ax5.grid(True)
+        # Bottom graph: Heading Cost over Time
+        ax6.plot(t, heading_cost, marker='s', color='tab:purple')
+        ax6.set_title('Heading Cost over Time')
+        ax6.set_xlabel('Time')
+        ax6.set_ylabel('Heading Cost')
+        ax6.grid(True)
+        # Bottom graph: Lidar Cost over Time
+        ax7.plot(t, lidar_cost, marker='s', color='tab:brown')
+        ax7.set_title('Lidar Cost over Time')
+        ax7.set_xlabel('Time')
+        ax7.set_ylabel('Lidar Cost')
+        ax7.grid(True)
+
+        # 4. Adjust spacing and display the plots
+        plt.tight_layout()
+        plt.show()
+
+
+
+def main(args=None):
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    node = ControllerNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        node.publish_stop()
+        node.print_results()
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
