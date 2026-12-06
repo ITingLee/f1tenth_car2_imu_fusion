@@ -1,3 +1,20 @@
+# F1TENTH Car 1 / Car 2 IMU + wheel odometry mapping
+
+Start here: [三個視窗測試步驟](CAR2_START_HERE.md).
+
+- Explicit car1 / car2 profiles; car2 reverses only wheel vx entering EKF, never motor commands.
+- Disparity defaults: 0.50--0.60 m/s, keeping scan and fusion watchdogs.
+- EKF 20 Hz; SLAM 5 cm, using the settings from the offline comparison.
+- One mapping command starts fusion, EKF, SLAM, controller and raw/filtered rosbag recording.
+- Centerline extraction preserves map obstacles, reports full-loop clearance and outputs zero-speed review CSVs. Single-pixel noise removal requires an explicit option.
+- Offline tools are in tools/replay; look-ahead bias is never used by live fusion.
+
+Car 2 wheel direction was checked with the 2026-12-05 bag. Car 1 profile, live timing and increased controller speed still need stand and low-speed vehicle checks. Blank IMU frame override assumes planar body alignment; it is not a mounting calibration.
+
+Original base workspace documentation follows.
+
+---
+
 
 # Base ROS2 workspace for F1Tenth Platform
 

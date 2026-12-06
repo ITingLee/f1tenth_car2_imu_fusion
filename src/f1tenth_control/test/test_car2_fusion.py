@@ -174,7 +174,7 @@ fusion.update(copy=copy, Imu=imu_output, Time=lambda: None,
 def bridge():
     b = fusion['FusionInputs'].__new__(fusion['FusionInputs'])
     b.p = dict(imu_frame_override='', gyro_units='rad_s', base_frame='base_link',
-               sensor_timeout=.3, gyro_variance_floor=.0025, wheel_variance_floor=.04)
+               sensor_timeout=.3, gyro_variance_floor=.0025, wheel_variance_floor=.04, wheel_vx_sign=1.0)
     b.imu_frame_seen = None
     b.last_stamp = {}
     b.last_arrival = {'odom': time.monotonic()}
@@ -298,3 +298,27 @@ def test_wrong_wheel_child_frame_rejected():
            twist=NS(twist=NS(linear=NS(x=.2, y=0.), angular=NS(z=.1)), covariance=[0.]*36))
     b.odom_cb(m)
     assert not hasattr(b, 'odom_output')
+
+
+def test_car2_wheel_sign_changes_only_fused_vx_and_covariance():
+    b = bridge()
+    b.p['wheel_vx_sign'] = -1.0
+    covariance = np.eye(6)*.1
+    covariance[0, 5] = covariance[5, 0] = .02
+    m = NS(header=NS(stamp=NS(sec=10, nanosec=0)), child_frame_id='base_link',
+           twist=NS(twist=NS(linear=NS(x=-.6, y=.01), angular=NS(z=.2)), covariance=list(covariance.flat)))
+    b.odom_cb(m)
+    assert b.odom_output.twist.twist.linear.x == .6
+    assert b.odom_output.twist.twist.angular.z == .2
+    assert b.odom_output.twist.covariance[5] == -.02
+    assert b.odom_output.twist.covariance[30] == -.02
+    assert m.twist.twist.linear.x == -.6
+    assert m.twist.covariance[5] == .02
+
+
+def test_car1_keeps_original_vx():
+    b = bridge()
+    m = NS(header=NS(stamp=NS(sec=10, nanosec=0)), child_frame_id='base_link',
+           twist=NS(twist=NS(linear=NS(x=.6, y=0.), angular=NS(z=.2)), covariance=[0.]*36))
+    b.odom_cb(m)
+    assert b.odom_output.twist.twist.linear.x == .6

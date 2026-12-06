@@ -74,7 +74,7 @@ class FusionInputs(Node):
     def __init__(self):
         super().__init__('fusion_inputs')
         defaults = dict(imu_topic='', odom_topic='/odom', base_frame='base_link',
-                        imu_frame_override='', gyro_units='rad_s',
+                        imu_frame_override='', gyro_units='rad_s', wheel_vx_sign=1.0,
                         sensor_timeout=0.3, stamp_tolerance=0.3,
                         gyro_variance_floor=0.0025, wheel_variance_floor=0.04)
         for key, value in defaults.items():
@@ -87,6 +87,8 @@ class FusionInputs(Node):
                 raise ValueError(f'{key} must be positive and finite')
         if self.p['gyro_units'] not in ('rad_s', 'deg_s'):
             raise ValueError('gyro_units must be rad_s or deg_s')
+        if self.p['wheel_vx_sign'] not in (-1.0, 1.0):
+            raise ValueError('wheel_vx_sign must be +1.0 or -1.0')
         self.imu_frame_seen = None
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
@@ -107,6 +109,9 @@ class FusionInputs(Node):
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.05, self.health, clock=self.steady)
         self.get_logger().info(f'IMU input units={self.p["gyro_units"]}; blank-frame override={self.p["imu_frame_override"] or "unset"}')
+        self.get_logger().info(f'Wheel vx sign entering EKF={self.p["wheel_vx_sign"]:+.0f}; raw odom and motor commands unchanged.')
+        if self.p['imu_frame_override'] == self.p['base_frame']:
+            self.get_logger().warning('Blank IMU frame uses a planar body-axis assumption. Verify body CCW produces positive fused z; this does not verify mounting roll/pitch.')
         self.get_logger().info('Hold car completely still for >=2 seconds; waiting for wheel odom + mounting TF + gyro.')
 
     def warn(self, reason):
@@ -144,6 +149,12 @@ class FusionInputs(Node):
         self.velocity = math.hypot(v.x, v.y)
         self.odom_rate = abs(wz)
         out = copy.deepcopy(msg)
+        sign = self.p['wheel_vx_sign']
+        out.twist.twist.linear.x *= sign
+        # D C D^T with D=diag(sign,1,1,1,1,1). Only vx is consumed by EKF.
+        for j in range(1, 6):
+            out.twist.covariance[j] *= sign
+            out.twist.covariance[6*j] *= sign
         # Only vx is fused. Do not treat unprovided covariance as near-perfect vx.
         out.twist.covariance[0] = max(float(cov[0, 0]), self.p['wheel_variance_floor'])
         self.odom_pub.publish(out)

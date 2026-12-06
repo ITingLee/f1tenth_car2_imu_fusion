@@ -15,8 +15,8 @@ class DisparityExtender(Node):
     def __init__(self):
         super().__init__('disparity_extender')
 
-        for key, value in dict(require_fusion_ready=True, max_speed=0.30,
-                               min_speed=0.20, max_steering_angle=0.26,
+        for key, value in dict(require_fusion_ready=True, max_speed=0.60,
+                               min_speed=0.50, max_steering_angle=0.26,
                                front_stop_distance=0.55).items():
             self.declare_parameter(key, value)
         self.require_fusion_ready = self.get_parameter('require_fusion_ready').value
@@ -55,7 +55,7 @@ class DisparityExtender(Node):
         self.watchdog_timer = self.create_timer(
             0.05, self.check_scan_timeout, clock=self.watchdog_clock
         )
-        self.get_logger().info('Disparity Extender (High-Turn Gain) initialized.')
+        self.get_logger().info(f'Disparity Extender initialized: speed {self.min_speed:.2f}--{self.max_speed:.2f} m/s; fusion and scan watchdogs active.')
 
     def fusion_callback(self, msg):
         self.fusion_ok = bool(msg.data)
