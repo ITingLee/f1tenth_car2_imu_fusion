@@ -119,7 +119,9 @@ scp -r orin@CAR_IP:~/car2_ws/maps orin@CAR_IP:~/car2_ws/bags ~/Downloads/car1_re
 
 ```bash
 sudo apt install -y python3-numpy python3-scipy python3-skimage python3-pil python3-yaml python3-matplotlib python3-networkx
-python3 ~/car2_replay_ws/src/f1tenth_control/scripts/extract_centerline.py /實際路徑/track.yaml --output-dir centerline_fixed
+python3 ~/car2_replay_ws/src/f1tenth_control/scripts/extract_centerline.py \
+  /實際路徑/track.yaml \
+  --output-dir ~/Downloads/centerline_fixed
 ```
 
 若確認零散單點不是現場障礙物，才加 `--remove-isolated-speckles`。此選項只移除四周八格皆已知可通行的單一 occupied pixel，另存清理地圖，不改原圖。5 cm 圖的一點為 5 cm，2 cm 圖的一點為 2 cm。
