@@ -65,7 +65,7 @@ class ControllerNode(Node):
         controls = self.mppi_ctrl.logging
         if not controls:
             return
-        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, t = zip(*controls)
+        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, _, gap_alpha, t = zip(*controls)
         t = [t_i- t[0] for t_i in t]
         fig, ((ax1, ax2), (ax3, ax4), (ax5, ax6), (ax7, ax8)) = plt.subplots(4, 2, sharex=True)
         # Top graph: X vs. Time
@@ -112,6 +112,11 @@ class ControllerNode(Node):
         ax7.set_xlabel('Time')
         ax7.set_ylabel('Lidar Cost')
         ax7.grid(True)
+        ax8.plot(t, gap_alpha, marker='s', color='tab:gray')
+        ax8.set_title('Gap heading offset')
+        ax8.set_xlabel('Time')
+        ax8.set_ylabel('rad')
+        ax8.grid(True)
 
         plt.tight_layout()
         plot_path = '/home/orin/car2_ws/hardware_controller_log.png'
@@ -121,7 +126,7 @@ class ControllerNode(Node):
             csv_path,
             np.asarray(controls, dtype=np.float64),
             delimiter=',',
-            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,t',
+            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,clearance_heading,gap_alpha,t',
             comments='',
         )
         self.get_logger().info(f'Saved {plot_path} and {csv_path}')

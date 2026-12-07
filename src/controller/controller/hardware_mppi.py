@@ -33,7 +33,7 @@ class HARDWARE_MPPI:
         # reading it; execute() fills it from the latest scan before each replay.
         self.curr_scan = None
         self.r_car = 0.15  # half-width of the kit, ~0.30 m overall
-        self.r_pad = 0.35 # base 0.3
+        self.r_pad = 0.30 # base 0.3
         self.w_pad = 50.0
         self.w_hard = 1e4
         self.body_offsets = (0.0, 0.15, 0.30)
@@ -47,14 +47,16 @@ class HARDWARE_MPPI:
         self.num_iters = 2
         self.num_samples = 750
         self.horizon = 32
-        self.temp = 3.0
+        self.temp = 2.85
         # standard deviations of the control noise (m/s, rad)
         self.std_v = 0.1
         self.std_d = 0.1
         self.v_lim = 4.0
         self.delta_lim = 0.52
         self.beta = 0.65
-        self.v_desired = 1.25
+        self.v_slow = 1.0
+        self.v_fast = 1.50
+        self.v_desired = self.v_fast
         self.a_max = 4.0
         self.decel_max = 4.0
 
@@ -63,6 +65,17 @@ class HARDWARE_MPPI:
         self.goal_weight = 10.0
         self.progress_weight = 2.0
         self.lateral_accel_weight = 2.0
+        # Heading target from the current scan: center of the widest gap the car
+        # fits through, inside ±90°. Empty cones count as clearance_cap, not infinity.
+        self.clearance_heading_weight = 2.0
+        self.clearance_cap = 3.0
+        self.gap_slack = 0.5
+        self.heading_bias = 2.0   # bins of width a gap loses per radian off the nose
+        self.gap_smooth = 0.5     # EMA; also keeps an equal gap from flipping sides
+        self.n_headings = 61
+        # The gap bearing is from the current scan. After ~0.5 s a corridor can
+        # open into a turn, so later yaw is not pulled back onto this heading.
+        self.heading_cost_steps = 10
 
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -99,6 +112,18 @@ class HARDWARE_MPPI:
         self._last_delta = torch.zeros(k, device=self.device, dtype=torch.float32)
         self._graph = None
         self._graph_out = None
+        # Fixed-shape buffers for the gap heading. _bearing is written in execute()
+        # and read by the captured graph, same as _pts.
+        alphas = torch.linspace(-0.5 * torch.pi, 0.5 * torch.pi, self.n_headings, device=self.device)
+        self._alphas = alphas
+        self._cos_alpha = torch.cos(alphas)
+        self._sin_alpha = torch.sin(alphas)
+        self._run_ids = torch.arange(1, self.n_headings + 1, device=self.device)
+        self._alpha_ema = torch.zeros((), device=self.device)
+        self._bearing = torch.zeros((), device=self.device)
+        self.clearance_heading_cost = torch.zeros((), device=self.device)
+        self._heading_mask = torch.zeros(self.horizon, device=self.device)
+        self._heading_mask[:self.heading_cost_steps] = 1.0
         self.warmup()
 
 
@@ -190,19 +215,74 @@ class HARDWARE_MPPI:
             dim=1,
         )
 
+    def update_clearance_bearing(self, pose):
+        # Clearance along each heading in ±90° is the nearest return inside the
+        # car's half-width. A single long beam does not open a gap unless the
+        # whole width is clear. No return is capped, so a missing wall cannot
+        # outrank a real corridor that already reaches clearance_cap.
+        dx = self._pts[:, 0] - pose[0]
+        dy = self._pts[:, 1] - pose[1]
+        yaw = pose[2]
+        c, s = torch.cos(yaw), torch.sin(yaw)
+        fwd = c * dx + s * dy
+        lat = -s * dx + c * dy
+        ca, sa = self._cos_alpha[:, None], self._sin_alpha[:, None]
+        fwd_h = fwd * ca + lat * sa
+        lat_h = -fwd * sa + lat * ca
+        in_cone = (fwd_h > 0.05) & (lat_h.abs() < self.r_car) & (self._pts_mask > 0)
+        hit = in_cone.any(1)
+        clearance = fwd_h.masked_fill(~in_cone, self.clearance_cap).amin(1).clamp(max=self.clearance_cap)
+        # A measured corridor that already reaches the cap outranks an empty side.
+        # Empty headings stay eligible only when every real return is well inside the cap.
+        best_measured = torch.where(hit, clearance, torch.zeros_like(clearance)).amax()
+        measured_far = best_measured + self.gap_slack >= self.clearance_cap
+        eligible = torch.where(measured_far, hit, torch.ones_like(hit))
+        level = torch.where(eligible, clearance, torch.zeros_like(clearance)).amax()
+        near = eligible & (clearance + self.gap_slack >= level)
+        prev = torch.empty_like(near)
+        prev[0] = False
+        prev[1:] = near[:-1]
+        run_id = torch.cumsum((near & ~prev).to(torch.int32), 0) * near.to(torch.int32)
+        match = run_id == self._run_ids[:, None]
+        width = match.sum(1)
+        center = (match * self._alphas).sum(1) / width.clamp(min=1).to(self._alphas.dtype)
+        score = width.to(center.dtype) - self.heading_bias * center.abs()
+        # Small penalty for leaving the side already chosen, so two similar gaps don't chatter.
+        score = score - (center * self._alpha_ema < 0).to(score.dtype) * 0.25
+        score = torch.where(width > 0, score, torch.full_like(score, -1e9))
+        # Aim at the near edge of the winning gap, not its center. A wide gap's
+        # middle points across an S; the edge closer to the nose points into the mouth.
+        best = score.argmax()
+        in_run = match[best]
+        idx = torch.arange(self.n_headings, device=self._alphas.device)
+        left_i = torch.where(in_run, idx, torch.full_like(idx, self.n_headings)).amin().clamp(max=self.n_headings - 1)
+        right_i = torch.where(in_run, idx, torch.full_like(idx, -1)).amax().clamp(min=0)
+        left, right = self._alphas[left_i], self._alphas[right_i]
+        inside = (left <= 0) & (right >= 0)
+        take_left = left.abs() <= right.abs()
+        near_i = torch.where(take_left, left_i, right_i)
+        near = torch.where(take_left, left, right)
+        margin = torch.atan(self.r_car / clearance[near_i].clamp(min=0.05))
+        edged = torch.maximum(torch.minimum(near + torch.where(take_left, margin, -margin), right), left)
+        alpha = torch.where((width[best] > 0) & ~inside, edged, torch.zeros((), device=self._alphas.device))
+        self._alpha_ema.lerp_(alpha, self.gap_smooth)
+        self._bearing.copy_(yaw + self._alpha_ema)
+
     def loss_batch(self, state, control, prev_delta):
-        # Distance of the predicted position to the waypoint, plus a penalty on
-        # how fast the steering command changes. Yaw stays out of this norm.
-        # pos = torch.linalg.norm(state[..., :2] - self.goal[:2], dim=-1)
+        # Speed tracking, steering-rate, and near-term yaw error to the gap heading.
+        # _bearing is a world yaw filled in execute(), outside the graph.
+        # _heading_mask drops that yaw cost after heading_cost_steps.
         v = control[..., 0]
         progress = (v - self.v_desired)**2 * self.progress_weight
         steer_rate = (control[..., 1] - prev_delta).square() * self.heading_cost_weight
         a_y = control[..., 0].square() * torch.tan(control[..., 1]).abs() / self.wheelbase          # (K,T)
         cost_lat = torch.relu(a_y - self.a_max).square() * self.lateral_accel_weight
-        # cost_lat = 0.0
+        yaw_err = torch.atan2(torch.sin(state[..., 2] - self._bearing), torch.cos(state[..., 2] - self._bearing))
+        clearance_heading = yaw_err.square() * self.clearance_heading_weight * self._heading_mask
         self.lat_cost = cost_lat.mean()
         self.progress_cost = progress.mean()
         self.heading_cost = steer_rate.mean()
+        self.clearance_heading_cost = clearance_heading.mean()
         return progress + steer_rate
 
     def terminal_cost_batch(self, state):
@@ -306,10 +386,12 @@ class HARDWARE_MPPI:
         # Outside the graph: Python does not run again on replay.
         self.parse_scan(self.curr_scan)
         self._last_delta.fill_(float(self.u[1]))
+        pose = torch.tensor(self.state, dtype=torch.float32, device=self.device)
+        self.update_clearance_bearing(pose)
         if self._graph is None:
             nominal = self.control(self.state, self.ctrl_seq)
         else:
-            self._state_in.copy_(torch.as_tensor(self.state, dtype=torch.float32, device=self.device))
+            self._state_in.copy_(pose)
             self._nominal_in.copy_(self.ctrl_seq)
             self._graph.replay()
             nominal = self._graph_out
@@ -322,7 +404,7 @@ class HARDWARE_MPPI:
         self.ctrl_seq[-1].copy_(nominal[-1])
         end_time = time.perf_counter()
         self.std_d = 0.05 * np.clip(v/2, 0.3, 1.0)
-        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), end_time))
-        print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}")
-        print(f"lat_cost: {self.lat_cost}, progress_cost: {self.progress_cost}, heading_cost: {self.heading_cost}, lidar_costs: {self.lidar_costs}")
+        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self.clearance_heading_cost.item(), self._alpha_ema.item(), end_time))
+        print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, gap_deg: {self._alpha_ema.item() * 57.3:.0f}")
+        # print(f"lat_cost: {self.lat_cost}, progress_cost: {self.progress_cost}, heading_cost: {self.heading_cost}, lidar_costs: {self.lidar_costs}")
         return v, delta
