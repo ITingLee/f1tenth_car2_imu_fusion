@@ -130,6 +130,8 @@ xdg-open ~/Downloads/centerline_fixed
 
 輸出 centerline_preview.png、centerline_waypoints.csv、centerline_report.json。CSV 格式維持 x,y,yaw_degrees,speed，不含標頭；目前速度全為 0 供路徑審查。預設逆時針，需要順時針時加 --direction cw。淨空檢查未包含完整車身形狀、轉彎半徑或定位誤差；尚未實車驗證循跡。
 
+傳回jetson:scp -r /你電腦上的路徑/race_track orin@車子IP:~/car2_ws/
+
 ## Car 2
 
 把上述每一個 car1 換成 car2，helper 會自動使用 Domain 52、輪速反轉。兩台車不能混用 Domain/IP。
