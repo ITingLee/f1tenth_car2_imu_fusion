@@ -128,7 +128,7 @@ xdg-open ~/Downloads/centerline_fixed
 
 若確認零散單點不是現場障礙物，才加 `--remove-isolated-speckles`。此選項只移除四周八格皆已知可通行的單一 occupied pixel，另存清理地圖，不改原圖。5 cm 圖的一點為 5 cm，2 cm 圖的一點為 2 cm。
 
-輸出 centerline_preview.png、centerline_waypoints.csv、centerline_report.json。CSV 格式維持 x,y,yaw_degrees,speed，不含標頭；目前速度全為 0 供路徑審查。預設逆時針，需要順時針時加 --direction cw。淨空檢查未包含完整車身形狀、轉彎半徑或定位誤差；尚未實車驗證循跡。
+輸出 centerline_preview.png、centerline_waypoints.csv、centerline_report.json。CSV 格式為 x_m,y_m,yaw_deg 三欄，不含標頭、沒有速度欄；速度由控制器另外設定。預設逆時針，需要順時針時加 --direction cw。淨空檢查未包含完整車身形狀、轉彎半徑或定位誤差；尚未實車驗證循跡。
 
 傳回jetson:scp -r /你電腦上的路徑/race_track orin@車子IP:~/car2_ws/
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract a closed map loop without filling obstacles; export zero-speed review waypoints."""
+"""Extract a closed map loop without filling obstacles; export x, y and yaw review waypoints."""
 import argparse
 import csv
 import json
@@ -148,11 +148,11 @@ def main():
     out = Path(args.output_dir).expanduser().resolve(); out.mkdir(parents=True, exist_ok=True)
     tangent = np.roll(world, -1, axis=0)-np.roll(world, 1, axis=0)
     angles = np.degrees(np.arctan2(tangent[:, 1], tangent[:, 0]))
-    # Preserve legacy x,y,yaw_degrees,speed CSV format. Review outputs never command motion.
-    rows = np.column_stack([world, angles, np.zeros(len(world))])
+    # Headerless CSV: x_m,y_m,yaw_deg. The controller manages speed separately.
+    rows = np.column_stack([world, angles])
     rows = np.vstack([rows, rows[0]])
     with (out/'centerline_waypoints.csv').open('w', newline='') as f:
-        csv.writer(f).writerows(rows)
+        csv.writer(f, lineterminator='\n').writerows(rows)
     original_blocked = np.argwhere(~np.pad(original_free, 1, constant_values=False))[:, ::-1].astype(float)-1
     original_minimum, _, _ = validate_loop(p, original_blocked, resolution)
     if args.remove_isolated_speckles:
@@ -163,14 +163,15 @@ def main():
                   clearance_check_passed=bool(clearance_ok), map_resolution_m=resolution,
                   waypoints=len(world), closed=True, direction=args.direction,
                   track_length_m=float(np.linalg.norm(np.roll(world, -1, axis=0)-world, axis=1).sum()),
-                  speeds_m_s=0., skeleton_erosion_threshold_m=threshold,
+                  csv_columns=['x_m', 'y_m', 'yaw_deg'], csv_has_header=False,
+                  skeleton_erosion_threshold_m=threshold,
                   vehicle_validation='Not performed; width-only clearance does not check full vehicle footprint or steering limits')
     (out/'centerline_report.json').write_text(json.dumps(report, indent=2)+'\n')
     fig, ax = plt.subplots(figsize=(9, 9))
     # Plot in pixel coordinates so image and path cannot disagree on origin/flip/rotation.
     ax.imshow(image, cmap='gray', vmin=0, vmax=255, origin='upper')
     closed = np.vstack([p, p[0]])
-    ax.plot(closed[:, 0], closed[:, 1], color='tab:blue', lw=1.8, label='Review centerline (zero speed)')
+    ax.plot(closed[:, 0], closed[:, 1], color='tab:blue', lw=1.8, label='Review centerline')
     bad = distances < required
     ax.scatter(dense[bad, 0], dense[bad, 1], s=4, c='red', label='Below requested clearance')
     if removed:
@@ -181,7 +182,7 @@ def main():
     ax.set_xlabel('Map pixel column'); ax.set_ylabel('Map pixel row'); ax.legend(fontsize=8)
     fig.tight_layout(); fig.savefig(out/'centerline_preview.png', dpi=150); plt.close(fig)
     print(json.dumps(report, indent=2))
-    print('CSV uses ZERO speed for review. '+('Clearance check passed; vehicle validation still required.' if clearance_ok else 'Requested clearance NOT met. Do not drive this CSV.'))
+    print('CSV columns: x_m,y_m,yaw_deg (no header, no speed). '+('Clearance check passed; vehicle validation still required.' if clearance_ok else 'Requested clearance NOT met. Do not drive this CSV.'))
 
 
 if __name__ == '__main__':

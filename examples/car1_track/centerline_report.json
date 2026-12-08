@@ -9,7 +9,12 @@
   "closed": true,
   "direction": "ccw",
   "track_length_m": 12.072750153129572,
-  "speeds_m_s": 0.0,
   "skeleton_erosion_threshold_m": 0.28,
-  "vehicle_validation": "Not performed; width-only clearance does not check full vehicle footprint or steering limits"
+  "vehicle_validation": "Not performed; width-only clearance does not check full vehicle footprint or steering limits",
+  "csv_columns": [
+    "x_m",
+    "y_m",
+    "yaw_deg"
+  ],
+  "csv_has_header": false
 }
