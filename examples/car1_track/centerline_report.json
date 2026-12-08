@@ -1,0 +1,15 @@
+{
+  "removed_single_pixel_obstacles_xy": [],
+  "original_map_clearance_lower_bound_m": 0.24494239997076386,
+  "minimum_clearance_lower_bound_m": 0.24494239997076386,
+  "required_clearance_m": 0.22499999999999998,
+  "clearance_check_passed": true,
+  "map_resolution_m": 0.05,
+  "waypoints": 252,
+  "closed": true,
+  "direction": "ccw",
+  "track_length_m": 12.072750153129572,
+  "speeds_m_s": 0.0,
+  "skeleton_erosion_threshold_m": 0.28,
+  "vehicle_validation": "Not performed; width-only clearance does not check full vehicle footprint or steering limits"
+}
