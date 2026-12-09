@@ -13,6 +13,7 @@ startup_pose = env['startup_pose']
 gate_open = env['gate_open']
 note_stable = env['note_stable']
 wait_reason = env['wait_reason']
+scan_tf_usable = env['scan_tf_usable']
 transition_for = env['transition_for']
 
 
@@ -58,6 +59,15 @@ def test_stability_resets_when_the_gate_drops():
     ready, since = note_stable(None, 12., 1., True)
     ready, since = note_stable(since, 13., 1., True)
     assert ready and since == 12.
+
+
+def test_scan_tf_accepts_a_sample_older_than_one_scan():
+    # A 20 Hz EKF stamp is often ~70 ms old. History behind that stamp is what matters.
+    assert scan_tf_usable(0.073, True)
+    assert not scan_tf_usable(0.073, False)
+    assert not scan_tf_usable(0.25, True)
+    assert not scan_tf_usable(-0.1, True)
+    assert not scan_tf_usable(None, True)
 
 
 def test_wait_reason_names_the_closed_gate():

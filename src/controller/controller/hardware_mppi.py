@@ -57,10 +57,15 @@ class HARDWARE_MPPI:
         # along-track term cannot climb out of a creep.
         mode_key = str(mode).strip().lower().replace("-", "_")
         self.std_v = 0.35 if mode_key in ("waypoint", "waypoint_tracking") else 0.1
-        self.std_d = 0.1
+        # Waypoint steer noise is one servo tick, 3.2 rad/s over the 0.05 s
+        # control step. Beta is the share taken from the new sample. Keeping
+        # 15% of the previous step lets a later step sit about one tick away
+        # from the steer the horizon started with.
+        waypoint = mode_key in ("waypoint", "waypoint_tracking")
+        self.std_d = 0.16 if waypoint else 0.1
         self.v_lim = 4.0
         self.delta_lim = 0.52
-        self.beta = 0.65
+        self.beta = 0.85 if waypoint else 0.65
         self.v_slow = 1.0
         self.v_fast = 1.50
         self.v_desired = self.v_fast if mode == "waypoint" else self.v_slow
@@ -461,7 +466,6 @@ class HARDWARE_MPPI:
         self.ctrl_seq[:-1].copy_(nominal[1:])
         self.ctrl_seq[-1].copy_(nominal[-1])
         end_time = time.perf_counter()
-        self.std_d = 0.05 * np.clip(v/2, 0.3, 1.0)
         s_m = float(self._s_ref.item()) if self.mode == "waypoint" else 0.0
         x_m, y_m, yaw = float(self.state[0]), float(self.state[1]), float(self.state[2])
         self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self._cte_ref, s_m, end_time, x_m, y_m, yaw))

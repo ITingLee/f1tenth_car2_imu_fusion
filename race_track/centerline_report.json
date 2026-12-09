@@ -1,14 +1,14 @@
 {
   "removed_single_pixel_obstacles_xy": [],
-  "original_map_clearance_lower_bound_m": 0.32239522118726954,
-  "minimum_clearance_lower_bound_m": 0.32239522118726954,
+  "original_map_clearance_lower_bound_m": 0.27954958813431835,
+  "minimum_clearance_lower_bound_m": 0.27954958813431835,
   "required_clearance_m": 0.22499999999999998,
   "clearance_check_passed": true,
   "map_resolution_m": 0.05,
-  "waypoints": 179,
+  "waypoints": 155,
   "closed": true,
   "direction": "ccw",
-  "track_length_m": 8.50373568607389,
+  "track_length_m": 7.723457945221419,
   "csv_columns": [
     "x_m",
     "y_m",
@@ -16,5 +16,12 @@
   ],
   "csv_has_header": false,
   "skeleton_erosion_threshold_m": 0.35000000000000003,
-  "vehicle_validation": "Not performed; width-only clearance does not check full vehicle footprint or steering limits"
+  "smoothing_sigma_m": 0.45,
+  "max_estimated_steering_before_rad": 1.2356690641104071,
+  "max_estimated_steering_rad": 0.5710827124523455,
+  "max_estimated_steering_deg": 32.72062917640258,
+  "estimated_steering_limit_rad": 0.26,
+  "estimated_steering_check_passed": false,
+  "wheelbase_m": 0.33,
+  "vehicle_validation": "Discrete three-point curvature estimate only; full vehicle footprint, continuous curvature and tracking/localization errors not validated"
 }

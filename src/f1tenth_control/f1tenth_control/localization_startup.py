@@ -39,6 +39,16 @@ def note_stable(since, now, duration, gate):
     return (now - since) >= duration, since
 
 
+def scan_tf_usable(age, history_ok, max_age=0.2):
+    """The newest odom->laser sample can cover a scan.
+
+    SLAM needs one lidar period of history behind that sample. Comparing against
+    the computer clock instead fails whenever the EKF stamp is older than one
+    scan, which a 20 Hz filter normally is. max_age matches SLAM's transform timeout.
+    """
+    return bool(history_ok) and age is not None and -0.05 <= age <= max_age
+
+
 def wait_reason(fusion_ok, fusion_age, tf_ok, fusion_timeout):
     if not gate_open(fusion_ok, fusion_age, True, fusion_timeout):
         return 'Waiting for fusion ready and a fresh EKF pose. Hold the car still for gyro calibration.'
@@ -113,14 +123,21 @@ class LocalizationStartup(Node):
         return self.steady() - self.fusion_arrival
 
     def transform_covers_scan(self):
-        now = self.get_clock().now()
-        past = now - Duration(seconds=self.scan_period)
         try:
-            self.tf.lookup_transform('odom', 'laser', past)
-            self.tf.lookup_transform('odom', 'laser', Time())
+            latest = self.tf.lookup_transform('odom', 'laser', Time())
         except TransformException:
             return False
-        return True
+        stamp_ns = latest.header.stamp.sec*1_000_000_000 + latest.header.stamp.nanosec
+        if stamp_ns <= 0:
+            return False
+        age = (self.get_clock().now().nanoseconds - stamp_ns)*1e-9
+        past = Time(nanoseconds=stamp_ns) - Duration(seconds=self.scan_period)
+        try:
+            self.tf.lookup_transform('odom', 'laser', past)
+            history = True
+        except TransformException:
+            history = False
+        return scan_tf_usable(age, history)
 
     def tick(self):
         if self.stage == 'done':
