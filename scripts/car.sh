@@ -44,7 +44,7 @@ case "$action" in
     if printf '%s\n' "$nodes" | grep -Eq '(^|/)(disparity_extender|hardware_controller|controller)$'; then
       echo 'Another controller is already running; stop it before starting disparity.'; exit 1
     fi
-    exec ros2 run f1tenth_control disparity_extender --ros-args -p min_speed:=0.30 -p max_speed:=0.45 "$@";;
+    exec ros2 run f1tenth_control disparity_extender --ros-args -p min_speed:=0.55 -p max_speed:=0.60 "$@";;
   stop)
     echo 'Stop the autonomous controller first; this sends zero commands but cannot override another publisher.'
     exec ros2 topic pub /drive ackermann_msgs/msg/AckermannDriveStamped '{drive: {speed: 0.0, steering_angle: 0.0}}' --times 5 --rate 10;;

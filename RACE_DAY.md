@@ -1,4 +1,4 @@
-# Car 1：先 disparity，搬車後重新定位，MPPI／遙控備案
+# Car 1：建圖時切換控制器，搬車後重新定位並用 MPPI 循跡
 
 Branch：`feature/slam-race-ready`。這份文件取代舊版「SLAM 全程不能關」的現場流程。原本 mapping／EKF 設定保留；新增保存 pose graph、載入定位、disparity 牆距修正。**不修改或代為啟動 Everett 的 MPPI。**
 
@@ -8,7 +8,7 @@ Branch：`feature/slam-race-ready`。這份文件取代舊版「SLAM 全程不�
 2. 停車後用 `save-session` 同時保存 `track.yaml`、`track.pgm`、`track.posegraph`、`track.data`。單存 YAML／PGM 不足以讓 slam_toolbox 重新載入定位。
 3. 保存成功後可以停止 mapping、把車拿走等待。放回賽道後重新啟動融合與 SLAM **localization 模式**，讀回同一份 pose graph。
 4. 這時需要 RViz2 **2D Pose Estimate**，告訴 slam_toolbox 放回後的位置及朝向，再觀察 scan 與牆壁是否對齊。這不是 AMCL。
-5. 選擇手動切換：先 disparity，不行就停掉，讓 Everett 開 MPPI；再不行就停掉 MPPI，改 LB 遙控。不能兩個控制器一起發布 `/drive`。
+5. **建圖時**才依序選擇 disparity → Everett 的 MPPI → LB 遙控；切換時先停掉上一個控制器。**回場後**則完成重新定位，直接由 Everett 開 MPPI 跑已提取的中心線，不再試 disparity。
 
 **拿起車會破壞輪速／IMU 的地面運動假設，不能靠保留舊 odom 確保位置正確。每次搬車都先停控制器，放回後重開融合／定位並重新設初始位置。**
 
@@ -72,6 +72,62 @@ bash ~/car2_ws/scripts/car.sh car1 mapping \
 
 **這條指令保持不變。**`start_controller:=false` 是為了讓 disparity 在視窗 4 獨立啟停，而不是不能用 disparity。
 
+### 建圖時在 UTM 本機開 RViz2
+
+這個視窗是 **UTM 桌面的本機 Terminal，沒有 SSH 到車上**。車上視窗 1、2、3 繼續執行，不要再在 UTM 開另一份 SLAM。
+
+第一次先讓 UTM 的工具副本也切到本次 branch（工作目錄有修改先保留處理）：
+
+```bash
+cd ~/car2_replay_ws
+git status --short
+git fetch origin
+git switch feature/slam-race-ready
+git pull --ff-only
+```
+
+接著在同一個 UTM 本機視窗開 RViz2，不需要先 build 提取工具：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+unset ROS_LOCALHOST_ONLY
+rviz2 -d ~/car2_replay_ws/src/f1tenth_control/rviz/slam_mapping.rviz
+```
+
+如果找不到 `rviz2`，在 UTM 安裝 `sudo apt install -y ros-jazzy-rviz2`。Car 2 才改成 domain 52。
+
+建圖專用設定已選 `Fixed Frame=map`，顯示即時 `/map`、`/scan`、SLAM 的 `/pose` 和 TF；不用先啟動 `slam_pose` adapter，也不用按 2D Pose Estimate。SLAM 初次收到有效資料後才會出現 map／pose，剛開時短暫等候是正常的。
+
+| 畫面 | 要觀察什麼 |
+| --- | --- |
+| 灰色區域（預設 Map 配色） | 尚未確認的區域，可能還沒掃到或被障礙物遮住 |
+| 白色區域 | 已觀測的可通行區域 |
+| 黑色牆邊／障礙物 | 已觀測的 occupied 區域 |
+| 紅色 Live Scan 點 | 目前 LiDAR 回波，應大致貼著地圖牆邊 |
+| SLAM Pose／TF 座標軸 | 車子位置與方向；移動與轉彎應跟實車一致 |
+
+用滑鼠滾輪調整視野，邊繞場邊看灰色區域是否逐漸補齊。牆後或雷射視野外仍可能保留灰色，不能只因為它是灰色就要求車穿過障礙物去掃。
+
+如果看不到地圖，在另一個 UTM 本機 Terminal 載入同樣 ROS 環境及 domain 後檢查：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+unset ROS_LOCALHOST_ONLY
+ros2 topic list
+ros2 topic info /map --verbose
+ros2 topic info /scan --verbose
+```
+
+應能看到車上的 `/map`、`/scan`、`/odometry/filtered`。完全看不到時先查 UTM／車的網路、DDS discovery、domain 與時鐘；SSH 連得上不代表 DDS 一定通。若 topic 存在但 RViz 沒畫面，查看 RViz 各 Display 的 Status：Map 使用 Reliable／Transient Local，Scan 使用 Best Effort／Volatile，設定檔已處理。若出現 TF 錯誤，先檢查融合與 SLAM，不用重複開硬體。
+
+這是建圖的觀看流程。**搬車後重新定位**才用 F 的 `slam_localization.rviz` 與 2D Pose Estimate。
+
+### 確認融合並開 disparity
+
 另開臨時視窗先確認融合：
 
 ```bash
@@ -84,7 +140,7 @@ bash ~/car2_ws/scripts/car.sh car1 check
 bash ~/car2_ws/scripts/car.sh car1 disparity
 ```
 
-此命令以 **0.30–0.45 m/s** 作為第一次測試速度，保留原本前方／scan／fusion watchdog。也保留原本 steering gain 與最大轉向角，不直接把所有左轉都削小。
+此命令以 **0.55–0.60 m/s**（依實車至少需高於 0.5 m/s 的條件設定） 作為第一次測試速度，保留原本前方／scan／fusion watchdog。也保留原本 steering gain 與最大轉向角，不直接把所有左轉都削小。
 
 | 牆距修正參數 | 起始值 | 意義 |
 | --- | --- | --- |
@@ -108,6 +164,18 @@ bash ~/car2_ws/scripts/car.sh car1 disparity \
 ```
 
 目前沒有實車 bag 可以證明 0.45／0.50 m 哪個最合適；不宣稱一定不擦邊。
+
+### 建圖時 disparity 不行，換 Everett 的 MPPI；再不行就遙控
+
+這三種選擇都在**尚未存圖、仍在建圖**的階段。
+
+1. 放開 RB，車停好，視窗 4 Ctrl+C 停 disparity。
+2. 執行 `bash ~/car2_ws/scripts/car.sh car1 stop` 發零指令。
+3. **視窗 3 的 mapping 保持開著**，不切換成 localization。
+4. Everett 從他的電腦啟動他準備用來繞場建圖的 MPPI，與車使用相同 domain 51。這個階段還沒有提取中心線 CSV；他的建圖控制方式由他處理，本次不修改。
+5. MPPI 也不行：放開 RB，讓 Everett 停止 MPPI；必要時再執行 `car1 stop`，按住 LB 遙控繞場。mapping 仍繼續建圖。
+
+每次切換都確認上一個控制器已停止，不能讓 disparity 和 MPPI 同時發布 `/drive`。無論最後是哪種方式繞完場，接著都做 D 的保存流程。
 
 ## D. 停車、存圖與 pose graph，再搬車等待
 
@@ -144,11 +212,15 @@ Localization graph: /home/orin/car2_ws/maps/car1_session_時間/track
 
 ```bash
 car_ip=192.168.XX.XX
-latest_map=$(ssh "orin@$car_ip" 'ls -1d ~/car2_ws/maps/car1_session_* 2>/dev/null | sort | tail -n 1')
+latest_map=$(ssh "orin@$car_ip" 'find "$HOME/car2_ws/maps" -mindepth 2 -maxdepth 2 -type f -name session.json -path "*/car1_session_*/session.json" -size +0c -printf "%h\n" | sort | tail -n 1')
 printf 'Session: %s\n' "$latest_map"
 ```
 
-`latest_map` 不能是空值。下載同一份存檔，不混用先前地圖：
+`latest_map` 是 Bash 變數，不是要你改名的資料夾。上面的指令會自動找出**有成功保存紀錄 `session.json` 的最新 Car 1 session**，把完整路徑放進變數，例如 `/home/orin/car2_ws/maps/car1_session_20261209_143000`。範例時間不用照抄。
+
+你只需要填車的 `car_ip`，不用手動修改 `latest_map`。`printf` 印出的日期／時間應對上剛才保存那次；如果印出空白或找到舊的 session，先確認 SSH／IP 和 `save-session` 是否成功，不繼續下載。不要把一個新地圖的 CSV 配上另一份舊 graph。
+
+下列指令與上面在**同一個 UTM 本機視窗**執行，沿用 `latest_map`、`car_ip`；後續提取和回傳也沿用此視窗的 `result_dir`：
 
 ```bash
 if [ -n "$latest_map" ]; then
@@ -240,26 +312,16 @@ UTM 與車要在可互通的 DDS 網路，時鐘也要同步。`ROS_DOMAIN_ID=51
 
 定位輸出預設等待初始位置輸入與後續 SLAM pose／TF 更新，才可能將 `/localization/ready` 設為 true；這只是資料條件，不代表誤差一定小，仍需上述視覺確認。
 
-若定位始終不對，不開始 MPPI。disparity 與遙控不依賴 map pose：可以先停視窗 3 的 localization，改用 `bash ~/car2_ws/scripts/car.sh car1 fusion wheel_vx_sign:=-1.0` 只維持融合，再試 disparity；也可直接 LB 手動。
+若定位始終不對，先停車檢查地圖、初始位置和 scan 對齊，重新定位成功後再開始 MPPI。這個回場流程不安排再次測試 disparity。
 
-## G. 回場後依序 disparity → Everett MPPI → 手動
+## G. 回場後直接由 Everett 用 MPPI 跑已保存的中心線
 
-### 先試 disparity
+完成 F 的重新定位後：
 
-視窗 3 保留定位，視窗 4：
-
-```bash
-bash ~/car2_ws/scripts/car.sh car1 disparity
-```
-
-架高與低速確認後，依實際 mux 設定按住 RB。定位尚未完成不會阻止 disparity，因為它只需要 LiDAR 和融合健康，不讀 CSV。
-
-### disparity 不行，換 Everett 的 MPPI
-
-1. 放開 RB，車停好，視窗 4 Ctrl+C 停 disparity。
-2. 執行 `bash ~/car2_ws/scripts/car.sh car1 stop` 發零指令。
-3. 視窗 3 的 localization 保留，確認重新定位正確。
-4. Everett 從他的電腦開自己的 MPPI，使用相同 domain、可互通的 DDS 與同步時鐘，確保只有他的 controller 發 `/drive`。這份更新**不包含他的 MPPI 命令或演算法改動**。
+1. 視窗 3 的 localization 保持開著，確認 scan 與保存的地圖對齊，`/localization/ready` 持續為 true。
+2. 確認建圖時用過的 disparity／MPPI 都已停止；這裡不再開 disparity。
+3. Everett 從他的電腦啟動自己的 MPPI，讀取同一份中心線 CSV 與車上輸出的 map pose；電腦與車使用相同 domain 51、可互通的 DDS 與同步時鐘。
+4. 只有他的 controller 發布 `/drive`；依已確認的 mux 設定啟用自駕。這份更新不包含他的 MPPI 啟動命令或演算法改動。
 
 給 Everett 的資料：
 
@@ -294,9 +356,7 @@ ros2 topic echo /localization/pose --once
 ros2 run tf2_ros tf2_echo map base_link
 ```
 
-### MPPI 也不行，改遙控
-
-放開 RB；Everett 必須在他的電腦停 MPPI，並確認 `/drive` 不再持續發布非零命令。車上可再跑一次 `car1 stop`。按住 LB 用搖桿手動控制；自駕 controller 都關掉，避免切換時恢復舊命令。遙控不需要 SLAM 定位才能行駛。
+結束本次循跡或需要中止時，先放開 RB，讓 Everett 停止 MPPI，確認不再持續發布非零命令，再視需要用 `car1 stop` 發零指令。這是停車操作，不是回場後重新測試三種控制器的流程。
 
 ## H. 結束與回 main
 

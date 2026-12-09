@@ -3,14 +3,14 @@
 Start here: [三個視窗測試步驟](CAR2_START_HERE.md).
 
 - Explicit car1 / car2 profiles; car2 reverses only wheel vx entering EKF, never motor commands.
-- Disparity defaults: 0.50--0.60 m/s, keeping scan and fusion watchdogs.
+- `car.sh ... disparity` defaults to 0.55--0.60 m/s, keeping scan and fusion watchdogs.
 - EKF 20 Hz; SLAM 5 cm, using the settings from the offline comparison.
 - One mapping command starts fusion, EKF, SLAM, controller and raw/filtered rosbag recording.
 - Centerline extraction preserves map obstacles, reports full-loop clearance and outputs headerless x_m,y_m,yaw_deg CSVs; the controller manages speed separately. Single-pixel noise removal requires an explicit option.
 - Offline tools are in tools/replay; look-ahead bias is never used by live fusion.
 
-For the current Car 1 procedure (disparity first, saved SLAM localization after
-carrying the car, then optional MPPI/manual fallback), see [RACE_DAY.md](RACE_DAY.md)
+For the current Car 1 procedure (controller fallback during mapping, then saved
+SLAM localization and MPPI tracking after carrying the car), see [RACE_DAY.md](RACE_DAY.md)
 on `feature/slam-race-ready`. Mapping and controllers can run in separate terminals.
 MPPI remains Everett's responsibility; this branch supplies its localization interface.
 
