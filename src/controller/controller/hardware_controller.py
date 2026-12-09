@@ -58,6 +58,8 @@ class ControllerNode(Node):
         self.ctrl_pub = self.create_publisher(AckermannDriveStamped, '/drive', 10)
         self.reset_state_sub = self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.reset_pose, 10)
         self.timer = self.create_timer(0.05, self.controller_execute)
+        if self.mppi_ctrl.mode == 'waypoint':
+            self.timeouts['state'] = 0.5
 
     def publish_stop(self):
         msg = AckermannDriveStamped()
@@ -143,18 +145,14 @@ class ControllerNode(Node):
 
     def data_available(self):
         now = time.monotonic()
-        required = ['scan', 'state', 'fusion']
+        required = ['scan', 'state']
         if self.mppi_ctrl.mode == 'waypoint':
-            required.append('localization')
+            required += ['localization', 'fusion']
         for key in required:
             if now-self.received.get(key, -float('inf')) > self.timeouts[key]:
                 return False
             if key in self.health and not self.health[key]:
                 return False
-            if key in ('scan', 'state'):
-                age = (self.get_clock().now().nanoseconds-self.stamps.get(key, 0))*1e-9
-                if age < -0.05 or age > self.timeouts[key]:
-                    return False
         return True
 
     def controller_execute(self):
@@ -182,7 +180,7 @@ class ControllerNode(Node):
         controls = self.mppi_ctrl.logging
         if not controls:
             return
-        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, _, gap_alpha, cte_m, s_m, t = zip(*controls)
+        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, cte_m, s_m, t, *_pose = zip(*controls)
         t = [t_i- t[0] for t_i in t]
         fig, ((ax1, ax2), (ax3, ax4), (ax5, ax6), (ax7, ax8)) = plt.subplots(4, 2, sharex=True)
         # Top graph: X vs. Time
@@ -233,12 +231,10 @@ class ControllerNode(Node):
             ax8.plot(t, cte_m, marker='s', color='tab:gray')
             ax8.set_title('Crosstrack error')
             ax8.set_ylabel('m')
+            ax8.set_xlabel('Time')
+            ax8.grid(True)
         else:
-            ax8.plot(t, gap_alpha, marker='s', color='tab:gray')
-            ax8.set_title('Gap heading offset')
-            ax8.set_ylabel('rad')
-        ax8.set_xlabel('Time')
-        ax8.grid(True)
+            ax8.set_visible(False)
 
         plt.tight_layout()
         self.log_directory.mkdir(parents=True, exist_ok=True)
@@ -249,7 +245,7 @@ class ControllerNode(Node):
             csv_path,
             np.asarray(controls, dtype=np.float64),
             delimiter=',',
-            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,clearance_heading,gap_alpha,cte_m,s_m,t',
+            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,cte_m,s_m,t,x_m,y_m,yaw_rad',
             comments='',
         )
         if self.mppi_ctrl.mode == 'waypoint':

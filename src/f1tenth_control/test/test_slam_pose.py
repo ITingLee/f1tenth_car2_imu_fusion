@@ -13,7 +13,7 @@ tree.body = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == '
 
 
 def pose_message():
-    return NS(header=NS(frame_id='', stamp=None),
+    return NS(header=NS(frame_id='', stamp=NS(sec=0, nanosec=0)),
               pose=NS(position=NS(x=0., y=0., z=0.), orientation=None))
 
 
@@ -35,6 +35,7 @@ def adapter():
     node.require_initial_pose = False
     node.initial_pose_ns = None
     node.initial_pose_matched = True
+    node.map_tf_advanced = False
     node.odom = None
     node.odom_arrival = None
     node.fusion_arrival = None
@@ -47,7 +48,7 @@ def adapter():
     node.readiness = []
     node.pose_pub = NS(publish=node.messages.append)
     node.ready_pub = NS(publish=lambda msg: node.readiness.append(msg.data))
-    node.get_logger = lambda: NS(info=lambda msg: None)
+    node.get_logger = lambda: NS(info=lambda *a, **k: None, warning=lambda *a, **k: None)
     node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=10_000_000_000))
     # Deliberately not the odometry pose: output must use SLAM's map transform.
     node.transform = NS(header=NS(stamp=NS(sec=9, nanosec=950_000_000)), transform=NS(
@@ -203,21 +204,27 @@ def test_loss_after_ready_marks_not_ready_without_new_pose():
     assert len(node.messages) == 1
 
 
-def test_saved_localization_waits_for_initial_pose_then_subsequent_slam_update():
+def test_saved_localization_publishes_from_a_scan_without_moving():
     node = adapter()
     node.require_initial_pose = True
     node.initial_pose_matched = False
     assert_not_ready(node)
     request = NS(header=NS(frame_id='map'), pose=NS(pose=NS(
-        position=NS(x=3., y=2.), orientation=NS(x=0., y=0., z=0., w=1.))))
+        position=NS(x=0., y=0.), orientation=NS(x=0., y=0., z=0., w=1.))))
     node.initial_cb(request)
+    # The scan that was already in hand is not newer than the origin request.
     assert_not_ready(node)
-    node.slam_cb(NS(header=NS(frame_id='map', stamp=NS(sec=10, nanosec=1))))
-    # A pre-request TF must still be rejected, even though SLAM has replied.
-    assert_not_ready(node)
-    node.transform.header.stamp = NS(sec=10, nanosec=1)
+    node.scan_stamp_ns = 10_000_000_001
     node.tick()
     assert node.readiness[-1] is True
+    assert node.messages[-1].header.stamp.nanosec == 1
+    # A later frozen map TF must not keep the pose alive once SLAM has advanced it.
+    node.map_tf_advanced = True
+    node.transform.header.stamp = NS(sec=9, nanosec=0)
+    node.scan_stamp_ns = 10_000_000_002
+    node.tick()
+    assert node.readiness[-1] is False
+    assert len(node.messages) == 1
 
 
 def test_initial_pose_in_wrong_frame_does_not_arm_saved_localization():

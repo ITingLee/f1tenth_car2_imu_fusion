@@ -30,6 +30,8 @@ class SlamPose(Node):
         self.require_initial_pose = bool(self.get_parameter('require_initial_pose').value)
         self.initial_pose_ns = None
         self.initial_pose_matched = not self.require_initial_pose
+        # Once the map TF stamp moves past the origin pose, a frozen transform must stop publication.
+        self.map_tf_advanced = False
         self.initial_sub = self.create_subscription(
             PoseWithCovarianceStamped, '/initialpose', self.initial_cb, 1)
         self.slam_sub = self.create_subscription(
@@ -99,6 +101,8 @@ class SlamPose(Node):
             self.scan_arrival = time.monotonic()
 
     def status(self, ready, reason):
+        if not ready:
+            self.get_logger().warning('LOCALIZATION BLOCKED: ' + reason, throttle_duration_sec=2.0)
         self.ready_pub.publish(Bool(data=ready))
         if reason != self.last_status:
             self.get_logger().info(reason)
@@ -106,8 +110,8 @@ class SlamPose(Node):
 
     def tick(self):
         arrival = time.monotonic()
-        if self.require_initial_pose and not self.initial_pose_matched:
-            self.status(False, 'Set 2D Pose Estimate; waiting for a subsequent SLAM pose update')
+        if self.require_initial_pose and self.initial_pose_ns is None:
+            self.status(False, 'Waiting for the origin pose')
             return
         if (not self.fusion_ok or self.fusion_arrival is None
                 or arrival-self.fusion_arrival > self.p['fusion_timeout']):
@@ -125,6 +129,9 @@ class SlamPose(Node):
         if self.scan_stamp_ns <= 0 or scan_age < -0.05 or scan_age > self.p['scan_timeout']:
             self.status(False, 'LiDAR stamp is zero, stale or in the future')
             return
+        if self.require_initial_pose and self.scan_stamp_ns <= self.initial_pose_ns:
+            self.status(False, 'Waiting for a lidar scan newer than the origin pose')
+            return
         stamp = self.odom.header.stamp
         stamp_ns = stamp.sec*1_000_000_000+stamp.nanosec
         age = (self.get_clock().now().nanoseconds-stamp_ns)*1e-9
@@ -141,12 +148,19 @@ class SlamPose(Node):
         stamp = transform.header.stamp
         stamp_ns = stamp.sec*1_000_000_000+stamp.nanosec
         age = (self.get_clock().now().nanoseconds-stamp_ns)*1e-9
-        if stamp_ns <= 0 or age < -0.05 or age > self.p['odom_timeout']:
+        tf_fresh = stamp_ns > 0 and -0.05 <= age <= self.p['odom_timeout']
+        origin = self.initial_pose_ns
+        # A stationary car does not make SLAM emit /pose. A scan after the origin is the liveness
+        # proof; keep publishing that pose with the scan stamp until the map TF itself advances.
+        startup_hold = self.require_initial_pose and not self.map_tf_advanced
+        if tf_fresh and (origin is None or stamp_ns > origin or self.map_tf_advanced):
+            if origin is not None and stamp_ns > origin:
+                self.map_tf_advanced = True
+            pose_ns = stamp_ns
+        elif startup_hold and stamp_ns > 0 and age >= -0.05:
+            pose_ns = self.scan_stamp_ns
+        else:
             self.status(False, 'Map TF stamp is zero, stale or in the future')
-            return
-        if (self.require_initial_pose and self.initial_pose_ns is not None
-                and stamp_ns <= self.initial_pose_ns):
-            self.status(False, 'Waiting for TF newer than the initial-pose request')
             return
         t = transform.transform.translation
         q = transform.transform.rotation
@@ -155,14 +169,15 @@ class SlamPose(Node):
         if not all(math.isfinite(v) for v in values) or abs(norm-1.) > 0.01:
             self.status(False, 'Invalid map pose transform')
             return
-        if stamp_ns != self.last_published_stamp:
+        if pose_ns != self.last_published_stamp:
             pose = PoseStamped()
             pose.header.frame_id = 'map'
-            pose.header.stamp = copy.deepcopy(stamp)
+            pose.header.stamp.sec = pose_ns//1_000_000_000
+            pose.header.stamp.nanosec = pose_ns%1_000_000_000
             pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = t.x, t.y, t.z
             pose.pose.orientation = copy.deepcopy(q)
             self.pose_pub.publish(pose)
-            self.last_published_stamp = stamp_ns
+            self.last_published_stamp = pose_ns
         self.status(True, 'Map pose available; verify scan/map alignment before driving')
 
 

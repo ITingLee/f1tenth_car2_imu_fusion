@@ -35,7 +35,7 @@ class HARDWARE_MPPI:
         # reading it; execute() fills it from the latest scan before each replay.
         self.curr_scan = None
         self.r_car = 0.15  # half-width of the kit, ~0.30 m overall
-        self.r_pad = 0.30 # base 0.3
+        self.r_pad = 0.315 # base 0.3
         self.w_pad = 50.0
         self.w_hard = 1e4
         self.body_offsets = (0.0, 0.15, 0.30)
@@ -51,39 +51,37 @@ class HARDWARE_MPPI:
         self.num_samples = 750
         self.horizon = 32
         self.temp = 2.85
-        # standard deviations of the control noise (m/s, rad)
-        self.std_v = 0.1
+        # standard deviations of the control noise (m/s, rad).
+        # Waypoint speed samples have to reach well past the nominal. At the
+        # temperature below, a 0.1 m/s spread is cheaper than the noise and the
+        # along-track term cannot climb out of a creep.
+        mode_key = str(mode).strip().lower().replace("-", "_")
+        self.std_v = 0.35 if mode_key in ("waypoint", "waypoint_tracking") else 0.1
         self.std_d = 0.1
         self.v_lim = 4.0
         self.delta_lim = 0.52
         self.beta = 0.65
         self.v_slow = 1.0
         self.v_fast = 1.50
-        self.v_desired = self.v_fast
-        self.a_max = 4.0
-        self.decel_max = 4.0
+        self.v_desired = self.v_fast if mode == "waypoint" else self.v_slow
+        self.a_max = 4.5
+        self.decel_max = 4.5
 
         # cost weights
         self.heading_cost_weight = 5.0  # steering-rate penalty
         self.goal_weight = 10.0
-        self.progress_weight = 2.0
+        self.progress_weight = 2.0 if mode == "reactive" else 1.0
         self.lateral_accel_weight = 2.0
         # Waypoint mode only. cte is m^2 of crosstrack per rollout step.
         # track_progress_weight is cost per meter of along-track advance; the
         # term is negated so minimizing the objective moves the car forward.
         self.cte_weight = 10.0
-        self.track_progress_weight = 2.0
-        # Heading target from the current scan: center of the widest gap the car
-        # fits through, inside ±90°. Empty cones count as clearance_cap, not infinity.
-        self.clearance_heading_weight = 2.0
-        self.clearance_cap = 3.0
-        self.gap_slack = 0.5
-        self.heading_bias = 2.0   # bins of width a gap loses per radian off the nose
-        self.gap_smooth = 0.5     # EMA; also keeps an equal gap from flipping sides
-        self.n_headings = 61
-        # The gap bearing is from the current scan. After ~0.5 s a corridor can
-        # open into a turn, so later yaw is not pulled back onto this heading.
-        self.heading_cost_steps = 10
+        self.track_progress_weight = 8.0
+        # One-sided floor. Zero at and above v_min, so it does not fight the
+        # along-track term once the car is rolling. Below the floor it pulls
+        # out of the creep the motor will not follow.
+        self.v_min = 0.50
+        self.v_min_weight = 5.0
 
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -120,21 +118,9 @@ class HARDWARE_MPPI:
         self._last_delta = torch.zeros(k, device=self.device, dtype=torch.float32)
         self._graph = None
         self._graph_out = None
-        # Fixed-shape buffers for the gap heading. _bearing is written in execute()
-        # and read by the captured graph, same as _pts.
-        alphas = torch.linspace(-0.5 * torch.pi, 0.5 * torch.pi, self.n_headings, device=self.device)
-        self._alphas = alphas
-        self._cos_alpha = torch.cos(alphas)
-        self._sin_alpha = torch.sin(alphas)
-        self._run_ids = torch.arange(1, self.n_headings + 1, device=self.device)
-        self._alpha_ema = torch.zeros((), device=self.device)
-        self._bearing = torch.zeros((), device=self.device)
-        self.clearance_heading_cost = torch.zeros((), device=self.device)
-        self._heading_mask = torch.zeros(self.horizon, device=self.device)
-        self._heading_mask[:self.heading_cost_steps] = 1.0
 
         # Mode is fixed before the CUDA graph is captured. "waypoint" loads a
-        # closed centerline once; "reactive" keeps the gap-following objective.
+        # closed centerline once; "reactive" tracks a desired speed and the lidar.
         mode = str(mode).strip().lower().replace("-", "_")
         if mode == "waypoint_tracking":
             mode = "waypoint"
@@ -340,77 +326,20 @@ class HARDWARE_MPPI:
             dim=1,
         )
 
-    def update_clearance_bearing(self, pose):
-        # Clearance along each heading in ±90° is the nearest return inside the
-        # car's half-width. A single long beam does not open a gap unless the
-        # whole width is clear. No return is capped, so a missing wall cannot
-        # outrank a real corridor that already reaches clearance_cap.
-        dx = self._pts[:, 0] - pose[0]
-        dy = self._pts[:, 1] - pose[1]
-        yaw = pose[2]
-        c, s = torch.cos(yaw), torch.sin(yaw)
-        fwd = c * dx + s * dy
-        lat = -s * dx + c * dy
-        ca, sa = self._cos_alpha[:, None], self._sin_alpha[:, None]
-        fwd_h = fwd * ca + lat * sa
-        lat_h = -fwd * sa + lat * ca
-        in_cone = (fwd_h > 0.05) & (lat_h.abs() < self.r_car) & (self._pts_mask > 0)
-        hit = in_cone.any(1)
-        clearance = fwd_h.masked_fill(~in_cone, self.clearance_cap).amin(1).clamp(max=self.clearance_cap)
-        # A measured corridor that already reaches the cap outranks an empty side.
-        # Empty headings stay eligible only when every real return is well inside the cap.
-        best_measured = torch.where(hit, clearance, torch.zeros_like(clearance)).amax()
-        measured_far = best_measured + self.gap_slack >= self.clearance_cap
-        eligible = torch.where(measured_far, hit, torch.ones_like(hit))
-        level = torch.where(eligible, clearance, torch.zeros_like(clearance)).amax()
-        near = eligible & (clearance + self.gap_slack >= level)
-        prev = torch.empty_like(near)
-        prev[0] = False
-        prev[1:] = near[:-1]
-        run_id = torch.cumsum((near & ~prev).to(torch.int32), 0) * near.to(torch.int32)
-        match = run_id == self._run_ids[:, None]
-        width = match.sum(1)
-        center = (match * self._alphas).sum(1) / width.clamp(min=1).to(self._alphas.dtype)
-        score = width.to(center.dtype) - self.heading_bias * center.abs()
-        # Small penalty for leaving the side already chosen, so two similar gaps don't chatter.
-        score = score - (center * self._alpha_ema < 0).to(score.dtype) * 0.25
-        score = torch.where(width > 0, score, torch.full_like(score, -1e9))
-        # Aim at the near edge of the winning gap, not its center. A wide gap's
-        # middle points across an S; the edge closer to the nose points into the mouth.
-        best = score.argmax()
-        in_run = match[best]
-        idx = torch.arange(self.n_headings, device=self._alphas.device)
-        left_i = torch.where(in_run, idx, torch.full_like(idx, self.n_headings)).amin().clamp(max=self.n_headings - 1)
-        right_i = torch.where(in_run, idx, torch.full_like(idx, -1)).amax().clamp(min=0)
-        left, right = self._alphas[left_i], self._alphas[right_i]
-        inside = (left <= 0) & (right >= 0)
-        take_left = left.abs() <= right.abs()
-        near_i = torch.where(take_left, left_i, right_i)
-        near = torch.where(take_left, left, right)
-        margin = torch.atan(self.r_car / clearance[near_i].clamp(min=0.05))
-        edged = torch.maximum(torch.minimum(near + torch.where(take_left, margin, -margin), right), left)
-        alpha = torch.where((width[best] > 0) & ~inside, edged, torch.zeros((), device=self._alphas.device))
-        self._alpha_ema.lerp_(alpha, self.gap_smooth)
-        self._bearing.copy_(yaw + self._alpha_ema)
-
     def loss_batch(self, state, control, prev_delta):
-        # Steering-rate is shared. Reactive mode tracks a speed and logs the gap
-        # heading. Waypoint mode replaces that speed term with crosstrack error
-        # and along-track progress. The gap heading is not part of either return;
-        # it is logged for the reactive controller.
+        # Steering-rate is shared. Reactive mode tracks a speed. Waypoint mode
+        # uses crosstrack, along-track progress, and a one-sided speed floor.
         steer_rate = (control[..., 1] - prev_delta).square() * self.heading_cost_weight
+        v = control[..., 0]
+        progress = (v - self.v_desired)**2 * self.progress_weight
         a_y = control[..., 0].square() * torch.tan(control[..., 1]).abs() / self.wheelbase          # (K,T)
         cost_lat = torch.relu(a_y - self.a_max).square() * self.lateral_accel_weight
         self.lat_cost = cost_lat.mean()
         self.heading_cost = steer_rate.mean()
-        if self.mode == "waypoint":
-            return self.waypoint_tracking_cost(state, control) + steer_rate
-        v = control[..., 0]
-        progress = (v - self.v_desired)**2 * self.progress_weight
-        yaw_err = torch.atan2(torch.sin(state[..., 2] - self._bearing), torch.cos(state[..., 2] - self._bearing))
-        clearance_heading = yaw_err.square() * self.clearance_heading_weight * self._heading_mask
         self.progress_cost = progress.mean()
-        self.clearance_heading_cost = clearance_heading.mean()
+        if self.mode == "waypoint":
+            below_floor = torch.relu(self.v_min - v).square() * self.v_min_weight
+            return self.waypoint_tracking_cost(state, control) + steer_rate + below_floor
         return progress + steer_rate
 
     def terminal_cost_batch(self, state):
@@ -517,8 +446,6 @@ class HARDWARE_MPPI:
         pose = torch.tensor(self.state, dtype=torch.float32, device=self.device)
         if self.mode == "waypoint":
             self.update_track_reference(pose)
-        else:
-            self.update_clearance_bearing(pose)
         if self._graph is None:
             nominal = self.control(self.state, self.ctrl_seq)
         else:
@@ -536,10 +463,11 @@ class HARDWARE_MPPI:
         end_time = time.perf_counter()
         self.std_d = 0.05 * np.clip(v/2, 0.3, 1.0)
         s_m = float(self._s_ref.item()) if self.mode == "waypoint" else 0.0
-        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self.clearance_heading_cost.item(), self._alpha_ema.item(), self._cte_ref, s_m, end_time))
+        x_m, y_m, yaw = float(self.state[0]), float(self.state[1]), float(self.state[2])
+        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self._cte_ref, s_m, end_time, x_m, y_m, yaw))
         if self.mode == "waypoint":
             print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, cte_m: {self._cte_ref:.3f}, s_m: {s_m:.2f}")
         else:
-            print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, gap_deg: {self._alpha_ema.item() * 57.3:.0f}")
+            print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}")
         # print(f"lat_cost: {self.lat_cost}, progress_cost: {self.progress_cost}, heading_cost: {self.heading_cost}, lidar_costs: {self.lidar_costs}")
         return v, delta

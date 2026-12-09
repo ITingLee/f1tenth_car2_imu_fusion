@@ -10,7 +10,7 @@ unset ROS_LOCALHOST_ONLY
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 set +u
 source /opt/ros/jazzy/setup.bash
-source "$HOME/f1tenth_ws/install/setup.bash"
+source "$HOME/car2_ws/install/setup.bash"
 case "$action" in
   sensors) exec ros2 launch f1tenth_control sensors_launch.py start_cam:=false start_lidar:=true "$@";;
   teleop) exec ros2 launch f1tenth_control teleop.launch.py "$@";;
@@ -20,8 +20,9 @@ set -u
 case "$action" in
   slam_pose) exec ros2 run f1tenth_control slam_pose "$@";;
   mapping|fusion|localization)
-    if ! tf_setting=$(timeout 8s ros2 param get /vesc_to_odom_node publish_tf); then
-      echo 'Cannot find VESC odom parameters. Start the original teleop hardware stack first.'; exit 1
+    # The CLI default wait is 1s, which reports "Node not found" while teleop is still being discovered.
+    if ! tf_setting=$(timeout 20s ros2 param get --timeout 15 /vesc_to_odom_node publish_tf); then
+      echo "Cannot find /vesc_to_odom_node on ROS_DOMAIN_ID=${ROS_DOMAIN_ID}. Start teleop first: bash scripts/car.sh ${car} teleop"; exit 1
     fi
     if [[ "$tf_setting" != *'Boolean value is: False'* ]]; then
       echo 'Stop: publish_tf must be False before starting EKF. Do not run two odom TF publishers.'; exit 1
