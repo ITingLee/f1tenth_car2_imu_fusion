@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 import numpy as np
@@ -11,7 +13,7 @@ import time
 
 
 class HARDWARE_MPPI:
-    def __init__(self, device=None):
+    def __init__(self, device=None, mode="reactive", waypoint_file="", cte_weight=None, track_progress_weight=None):
         # kinematics model
         self.state = np.array([0.0, 0.0, 0.0])  # x, y, theta
         self.u = np.array([0.0, 0.0])  # last applied v, steer
@@ -38,6 +40,7 @@ class HARDWARE_MPPI:
         self.w_hard = 1e4
         self.body_offsets = (0.0, 0.15, 0.30)
         self.t_stride = 2
+        self.waypoint_stride = 4
         self.beam_strides = 2
         self.max_pts = 1080
         self.min_scan_dist = 0.20  # past chassis returns, short of the nose
@@ -65,6 +68,11 @@ class HARDWARE_MPPI:
         self.goal_weight = 10.0
         self.progress_weight = 2.0
         self.lateral_accel_weight = 2.0
+        # Waypoint mode only. cte is m^2 of crosstrack per rollout step.
+        # track_progress_weight is cost per meter of along-track advance; the
+        # term is negated so minimizing the objective moves the car forward.
+        self.cte_weight = 10.0
+        self.track_progress_weight = 2.0
         # Heading target from the current scan: center of the widest gap the car
         # fits through, inside ±90°. Empty cones count as clearance_cap, not infinity.
         self.clearance_heading_weight = 2.0
@@ -124,6 +132,25 @@ class HARDWARE_MPPI:
         self.clearance_heading_cost = torch.zeros((), device=self.device)
         self._heading_mask = torch.zeros(self.horizon, device=self.device)
         self._heading_mask[:self.heading_cost_steps] = 1.0
+
+        # Mode is fixed before the CUDA graph is captured. "waypoint" loads a
+        # closed centerline once; "reactive" keeps the gap-following objective.
+        mode = str(mode).strip().lower().replace("-", "_")
+        if mode == "waypoint_tracking":
+            mode = "waypoint"
+        if mode not in ("reactive", "waypoint"):
+            raise ValueError("mode must be 'reactive' or 'waypoint'")
+        self.mode = mode
+        self.waypoint_file = str(waypoint_file or "")
+        self.waypoint_count = 0
+        self.track_length = 0.0
+        self._cte_ref = 0.0
+        if cte_weight is not None:
+            self.cte_weight = float(cte_weight)
+        if track_progress_weight is not None:
+            self.track_progress_weight = float(track_progress_weight)
+        if self.mode == "waypoint":
+            self.load_waypoints(self.waypoint_file)
         self.warmup()
 
 
@@ -131,6 +158,104 @@ class HARDWARE_MPPI:
     def set_goal(self, x, y):
         # In place so a captured graph keeps reading this storage.
         self.goal.copy_(torch.tensor([float(x), float(y)], device=self.device, dtype=torch.float32))
+
+    def load_waypoints(self, path):
+        # Headerless x_m, y_m, yaw_deg. Row order is the driven direction.
+        # Yaw is the recorded tangent; crosstrack and progress use the polyline,
+        # which already carries that direction. The loop is always closed: a
+        # repeated final point is dropped, and the last point connects to the first.
+        file_path = Path(path).expanduser()
+        if not str(path).strip():
+            raise ValueError(
+                "waypoint mode needs a CSV path, for example "
+                "--ros-args -p mode:=waypoint "
+                "-p waypoint_file:=/path/to/centerline_waypoints.csv"
+            )
+        if not file_path.is_file():
+            raise ValueError(f"waypoint file not found: {file_path}")
+        try:
+            data = np.loadtxt(file_path, delimiter=",", dtype=np.float64)
+        except ValueError as exc:
+            raise ValueError(
+                f"{file_path} must be a headerless CSV with columns x_m, y_m, yaw_deg"
+            ) from exc
+        if data.ndim == 1:
+            data = data.reshape(1, -1)
+        if data.shape[1] < 3 or not np.isfinite(data[:, :3]).all():
+            raise ValueError(f"{file_path} must have finite columns x_m, y_m, yaw_deg")
+        xy = data[:, :2].copy()
+        if xy.shape[0] >= 2 and np.linalg.norm(xy[0] - xy[-1]) <= 1e-3:
+            xy = xy[:-1]
+        if xy.shape[0] < 3:
+            raise ValueError(f"{file_path} needs at least 3 distinct waypoints to close a loop")
+        segment = np.roll(xy, -1, axis=0) - xy
+        segment_length = np.linalg.norm(segment, axis=1)
+        if np.any(segment_length < 1e-6):
+            raise ValueError(f"{file_path} has a zero-length segment")
+        arc = np.cumsum(segment_length) - segment_length
+        self._wp = torch.tensor(xy, device=self.device, dtype=torch.float32)
+        self._seg = torch.tensor(segment, device=self.device, dtype=torch.float32)
+        self._seg_len = torch.tensor(segment_length, device=self.device, dtype=torch.float32)
+        self._seg_len2 = (self._seg * self._seg).sum(-1).clamp_min(1e-12)
+        self._s = torch.tensor(arc, device=self.device, dtype=torch.float32)
+        self._track_length = self._seg_len.sum()
+        # Filled in execute() before each replay. The graph reads this storage.
+        self._s_ref = torch.zeros((), device=self.device, dtype=torch.float32)
+        self.waypoint_count = int(xy.shape[0])
+        self.track_length = float(self._track_length.detach().item())
+        self.waypoint_file = str(file_path)
+
+    def project_track(self, xy):
+        # xy (..., 2) -> crosstrack distance (...), arc length (...) on the closed polyline.
+        relative = xy.unsqueeze(-2) - self._wp
+        blend = ((relative * self._seg).sum(-1) / self._seg_len2).clamp(0.0, 1.0)
+        dist2 = (relative - blend.unsqueeze(-1) * self._seg).square().sum(-1)
+        nearest = dist2.argmin(dim=-1)
+        pick = nearest.unsqueeze(-1)
+        crosstrack = dist2.gather(-1, pick).squeeze(-1).clamp_min(0.0).sqrt()
+        arc = (self._s + blend * self._seg_len).gather(-1, pick).squeeze(-1)
+        return crosstrack, arc
+
+    def arc_delta(self, arc, reference):
+        # Signed advance in (-L/2, L/2]. Crossing the start line stays continuous.
+        delta = arc - reference
+        return delta - self._track_length * torch.round(delta / self._track_length)
+
+    def update_track_reference(self, pose):
+        # Progress of every sample is measured from where the car is now.
+        crosstrack, arc = self.project_track(pose[:2])
+        self._s_ref.copy_(arc.reshape(()))
+        self._cte_ref = float(crosstrack.reshape(()).item())
+
+    def waypoint_tracking_cost(self, state, control):
+        # Stage cost on the rollout. Crosstrack pulls each predicted position onto
+        # the centerline. Progress is the arc-length advance of those positions,
+        # negated so the minimizer drives forward. Per-step advance, rather than
+        # one unwrap over the whole horizon, stays valid when a short loop is
+        # longer than the horizon but a single step is not. The step length caps
+        # a nearest-point jump where the loop passes near itself.
+        # Coarser than the lidar stride. Crosstrack is a per-step penalty, so the
+        # sampled steps are scaled by the stride. Progress already spans the
+        # skipped steps, because it is the arc change between sampled positions.
+        stride = self.waypoint_stride
+        crosstrack, arc = self.project_track(state[:, ::stride, :2])
+        cte_cost = crosstrack.square() * self.cte_weight
+        arc_prev = torch.cat([self._s_ref.expand(arc.shape[0], 1), arc[:, :-1]], dim=1)
+        advance = self.arc_delta(arc, arc_prev)
+        traveled = torch.cumsum(control[..., 0], dim=1) * self.dt
+        traveled = traveled[:, ::stride]
+        previous = torch.cat([
+            torch.zeros(traveled.shape[0], 1, device=traveled.device, dtype=traveled.dtype),
+            traveled[:, :-1],
+        ], dim=1)
+        limit = (traveled - previous) * 1.25
+        advance = torch.minimum(torch.maximum(advance, -limit), limit)
+        progress = -advance * self.track_progress_weight
+        self.cte_cost = cte_cost.mean()
+        self.progress_cost = progress.mean()
+        tracking = torch.zeros(state.shape[0], state.shape[1], device=state.device, dtype=state.dtype)
+        tracking[:, ::stride] = cte_cost * stride + progress
+        return tracking
 
     def reset_state(self, state):
         self.state = np.asarray(state, dtype=np.float64).reshape(3).copy()
@@ -269,19 +394,22 @@ class HARDWARE_MPPI:
         self._bearing.copy_(yaw + self._alpha_ema)
 
     def loss_batch(self, state, control, prev_delta):
-        # Speed tracking, steering-rate, and near-term yaw error to the gap heading.
-        # _bearing is a world yaw filled in execute(), outside the graph.
-        # _heading_mask drops that yaw cost after heading_cost_steps.
-        v = control[..., 0]
-        progress = (v - self.v_desired)**2 * self.progress_weight
+        # Steering-rate is shared. Reactive mode tracks a speed and logs the gap
+        # heading. Waypoint mode replaces that speed term with crosstrack error
+        # and along-track progress. The gap heading is not part of either return;
+        # it is logged for the reactive controller.
         steer_rate = (control[..., 1] - prev_delta).square() * self.heading_cost_weight
         a_y = control[..., 0].square() * torch.tan(control[..., 1]).abs() / self.wheelbase          # (K,T)
         cost_lat = torch.relu(a_y - self.a_max).square() * self.lateral_accel_weight
+        self.lat_cost = cost_lat.mean()
+        self.heading_cost = steer_rate.mean()
+        if self.mode == "waypoint":
+            return self.waypoint_tracking_cost(state, control) + steer_rate
+        v = control[..., 0]
+        progress = (v - self.v_desired)**2 * self.progress_weight
         yaw_err = torch.atan2(torch.sin(state[..., 2] - self._bearing), torch.cos(state[..., 2] - self._bearing))
         clearance_heading = yaw_err.square() * self.clearance_heading_weight * self._heading_mask
-        self.lat_cost = cost_lat.mean()
         self.progress_cost = progress.mean()
-        self.heading_cost = steer_rate.mean()
         self.clearance_heading_cost = clearance_heading.mean()
         return progress + steer_rate
 
@@ -387,7 +515,10 @@ class HARDWARE_MPPI:
         self.parse_scan(self.curr_scan)
         self._last_delta.fill_(float(self.u[1]))
         pose = torch.tensor(self.state, dtype=torch.float32, device=self.device)
-        self.update_clearance_bearing(pose)
+        if self.mode == "waypoint":
+            self.update_track_reference(pose)
+        else:
+            self.update_clearance_bearing(pose)
         if self._graph is None:
             nominal = self.control(self.state, self.ctrl_seq)
         else:
@@ -404,7 +535,11 @@ class HARDWARE_MPPI:
         self.ctrl_seq[-1].copy_(nominal[-1])
         end_time = time.perf_counter()
         self.std_d = 0.05 * np.clip(v/2, 0.3, 1.0)
-        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self.clearance_heading_cost.item(), self._alpha_ema.item(), end_time))
-        print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, gap_deg: {self._alpha_ema.item() * 57.3:.0f}")
+        s_m = float(self._s_ref.item()) if self.mode == "waypoint" else 0.0
+        self.logging.append((v, delta, self.ess.item(), self.lat_cost.item(), self.progress_cost.item(), self.heading_cost.item(), self.lidar_costs.item(), self.clearance_heading_cost.item(), self._alpha_ema.item(), self._cte_ref, s_m, end_time))
+        if self.mode == "waypoint":
+            print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, cte_m: {self._cte_ref:.3f}, s_m: {s_m:.2f}")
+        else:
+            print(f"Control time: {end_time - start_time}, ESS: {self.ess}, self.u: {self.u}, gap_deg: {self._alpha_ema.item() * 57.3:.0f}")
         # print(f"lat_cost: {self.lat_cost}, progress_cost: {self.progress_cost}, heading_cost: {self.heading_cost}, lidar_costs: {self.lidar_costs}")
         return v, delta
