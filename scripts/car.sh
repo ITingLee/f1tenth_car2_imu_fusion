@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-car=${1:?Usage: bash scripts/car.sh car1|car2 sensors|teleop|mapping|check|record|save|centerline}
+car=${1:?Usage: bash scripts/car.sh car1|car2 sensors|teleop|mapping|fusion|localization|disparity|stop|save-session|slam_pose|check|record|save|centerline}
 action=${2:?Specify an action}
 shift 2
 case "$car" in car1) export ROS_DOMAIN_ID=51;; car2) export ROS_DOMAIN_ID=52;; *) echo 'Choose car1 or car2'; exit 2;; esac
@@ -18,14 +18,38 @@ esac
 source "$root/install/local_setup.bash"
 set -u
 case "$action" in
-  mapping)
+  slam_pose) exec ros2 run f1tenth_control slam_pose "$@";;
+  mapping|fusion|localization)
     if ! tf_setting=$(timeout 8s ros2 param get /vesc_to_odom_node publish_tf); then
       echo 'Cannot find VESC odom parameters. Start the original teleop hardware stack first.'; exit 1
     fi
     if [[ "$tf_setting" != *'Boolean value is: False'* ]]; then
       echo 'Stop: publish_tf must be False before starting EKF. Do not run two odom TF publishers.'; exit 1
     fi
-    exec ros2 launch f1tenth_control car_mapping.launch.py car:="$car" bag_dir:="$root/bags" "$@";;
+    if ! nodes=$(timeout 8s ros2 node list); then
+      echo 'Cannot check existing nodes; inspect ROS discovery before starting.'; exit 1
+    fi
+    if printf '%s\n' "$nodes" | grep -Eq '(^|/)(slam_toolbox|ekf_filter_node|fusion_inputs|amcl)$'; then
+      echo 'Stop the previous mapping/fusion/localization launch before switching modes.'; exit 1
+    fi
+    case "$action" in
+      fusion) exec ros2 launch f1tenth_control car_fusion.launch.py wheel_vx_sign:=-1.0 "$@";;
+      localization) exec ros2 launch f1tenth_control car_saved_localization.launch.py car:="$car" "$@";;
+      mapping) exec ros2 launch f1tenth_control car_mapping.launch.py car:="$car" bag_dir:="$root/bags" start_controller:=false "$@";;
+    esac;;
+  disparity)
+    if ! nodes=$(timeout 8s ros2 node list); then
+      echo 'Cannot check running controllers.'; exit 1
+    fi
+    if printf '%s\n' "$nodes" | grep -Eq '(^|/)(disparity_extender|hardware_controller|controller)$'; then
+      echo 'Another controller is already running; stop it before starting disparity.'; exit 1
+    fi
+    exec ros2 run f1tenth_control disparity_extender --ros-args -p min_speed:=0.30 -p max_speed:=0.45 "$@";;
+  stop)
+    echo 'Stop the autonomous controller first; this sends zero commands but cannot override another publisher.'
+    exec ros2 topic pub /drive ackermann_msgs/msg/AckermannDriveStamped '{drive: {speed: 0.0, steering_angle: 0.0}}' --times 5 --rate 10;;
+  save-session)
+    exec ros2 run f1tenth_control save_session "$root/maps/${car}_session_$(date +%Y%m%d_%H%M%S)";;
   check)
     ros2 param get /vesc_to_odom_node publish_tf
     timeout 5s ros2 topic echo /fusion/ready --once

@@ -17,7 +17,9 @@ class DisparityExtender(Node):
 
         for key, value in dict(require_fusion_ready=True, max_speed=0.60,
                                min_speed=0.50, max_steering_angle=0.26,
-                               front_stop_distance=0.55).items():
+                               front_stop_distance=0.55, side_target_clearance=0.45,
+                               side_stop_distance=0.22, side_steering_gain=0.65,
+                               side_max_correction=0.08).items():
             self.declare_parameter(key, value)
         self.require_fusion_ready = self.get_parameter('require_fusion_ready').value
         self.fusion_ok = False
@@ -36,6 +38,15 @@ class DisparityExtender(Node):
         self.min_speed = float(self.get_parameter('min_speed').value)
         self.max_steering_angle = float(self.get_parameter('max_steering_angle').value)
         self.front_stop_distance = float(self.get_parameter('front_stop_distance').value)
+        for key in ('side_target_clearance', 'side_stop_distance',
+                    'side_steering_gain', 'side_max_correction'):
+            setattr(self, key, float(self.get_parameter(key).value))
+        if (not np.all(np.isfinite([self.side_target_clearance, self.side_stop_distance,
+                                    self.side_steering_gain, self.side_max_correction]))
+                or not self.car_width/2 < self.side_stop_distance < self.side_target_clearance
+                or not 0 <= self.side_steering_gain <= 2.
+                or not 0 <= self.side_max_correction <= 0.15):
+            raise ValueError('Invalid side-clearance parameters')
         if (not np.all(np.isfinite([self.min_speed, self.max_speed, self.max_steering_angle, self.front_stop_distance]))
                 or not 0 <= self.min_speed <= self.max_speed
                 or not 0 < self.max_steering_angle <= 0.4189 or self.front_stop_distance < 0.45):
@@ -182,6 +193,16 @@ class DisparityExtender(Node):
         raw_steering = float(np.clip(float(angles[target_idx])*self.steering_gain,
                                      -self.max_steering_angle, self.max_steering_angle))
 
+        # Measured lateral clearance, not raw slant range. Symmetric wall response
+        # avoids hard-coding a right bias that would harm right-hand turns.
+        left, right = self.side_clearances(angles, raw_ranges, finite_hit)
+        if min(left, right) <= self.side_stop_distance:
+            self.stop('Side wall too close to vehicle. Stopping.')
+            return
+        correction = self.side_correction(left, right)
+        raw_steering = float(np.clip(raw_steering+correction,
+                                     -self.max_steering_angle, self.max_steering_angle))
+
         front_cone = np.abs(angles) <= np.deg2rad(15.0)
         if not np.any(front_cone) or np.min(ranges[front_cone]) <= self.front_stop_distance:
             self.stop('Front clearance below stop threshold. Stopping.')
@@ -193,8 +214,26 @@ class DisparityExtender(Node):
 
         steer_ratio = abs(steering_angle) / self.max_steering_angle
         speed = self.max_speed - steer_ratio * (self.max_speed - self.min_speed)
+        if abs(correction) > 0.01:
+            speed = min(speed, self.min_speed)
 
         self.publish_drive(steering_angle, speed)
+
+    @staticmethod
+    def side_clearances(angles, ranges, valid):
+        clearances = []
+        for sign in (1., -1.):
+            sector = valid & (sign*angles >= np.deg2rad(55)) & (sign*angles <= np.deg2rad(85))
+            lateral = np.abs(ranges[sector]*np.sin(angles[sector]))
+            # Require several hits; a single stray return must not steer the car.
+            clearances.append(float(np.percentile(lateral, 20)) if lateral.size >= 3 else float('inf'))
+        return clearances
+
+    def side_correction(self, left, right):
+        left_error = max(0., self.side_target_clearance-left)
+        right_error = max(0., self.side_target_clearance-right)
+        return float(np.clip(self.side_steering_gain*(right_error-left_error),
+                             -self.side_max_correction, self.side_max_correction))
 
 
 def main(args=None):

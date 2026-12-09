@@ -26,6 +26,8 @@ setup(
         'console_scripts': [
             'pure_pursuit_control = f1tenth_control.pure_pursuit_control:main',
             'fusion_inputs = f1tenth_control.fusion_inputs:main',
+            'slam_pose = f1tenth_control.slam_pose:main',
+            'save_session = f1tenth_control.save_session:main',
             'disparity_extender = f1tenth_control.disparity_extender:main',
             'waypoint_recorder = f1tenth_control.waypoint_recorder:main',
         ],
