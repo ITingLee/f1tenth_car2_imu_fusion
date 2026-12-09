@@ -14,8 +14,25 @@ from rclpy.signals import SignalHandlerOptions
 class ControllerNode(Node):
     def __init__(self):
         super().__init__('hardware_controller')
-        self.get_logger().info('Controller Node Initialized')
-        self.mppi_ctrl = HARDWARE_MPPI()
+        self.declare_parameter('mode', 'reactive')
+        self.declare_parameter('waypoint_file', '')
+        self.declare_parameter('cte_weight', 10.0)
+        self.declare_parameter('track_progress_weight', 2.0)
+        mode = self.get_parameter('mode').value
+        waypoint_file = self.get_parameter('waypoint_file').value
+        self.mppi_ctrl = HARDWARE_MPPI(
+            mode=mode,
+            waypoint_file=waypoint_file,
+            cte_weight=float(self.get_parameter('cte_weight').value),
+            track_progress_weight=float(self.get_parameter('track_progress_weight').value),
+        )
+        if self.mppi_ctrl.mode == 'waypoint':
+            self.get_logger().info(
+                f"Waypoint tracking: {self.mppi_ctrl.waypoint_count} points, "
+                f"{self.mppi_ctrl.track_length:.2f} m, file {self.mppi_ctrl.waypoint_file}"
+            )
+        else:
+            self.get_logger().info('Hardware MPPI mode: reactive')
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.process_odom, 10)
         self.lidar_sub = self.create_subscription(LaserScan, '/scan', self.process_scan, 10)
         self.ctrl_pub = self.create_publisher(AckermannDriveStamped, '/drive', 10)
@@ -65,7 +82,7 @@ class ControllerNode(Node):
         controls = self.mppi_ctrl.logging
         if not controls:
             return
-        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, _, gap_alpha, t = zip(*controls)
+        v, delta, ess, lat_cost, progress_cost, heading_cost, lidar_cost, _, gap_alpha, cte_m, s_m, t = zip(*controls)
         t = [t_i- t[0] for t_i in t]
         fig, ((ax1, ax2), (ax3, ax4), (ax5, ax6), (ax7, ax8)) = plt.subplots(4, 2, sharex=True)
         # Top graph: X vs. Time
@@ -96,7 +113,7 @@ class ControllerNode(Node):
         ax4.grid(True)
         # Bottom graph: Y over Time
         ax5.plot(t, progress_cost, marker='s', color='tab:red')
-        ax5.set_title('Progress Cost over Time')
+        ax5.set_title('Track progress cost' if self.mppi_ctrl.mode == 'waypoint' else 'Progress Cost over Time')
         ax5.set_xlabel('Time')
         ax5.set_ylabel('Progress Cost')
         ax5.grid(True)
@@ -112,10 +129,15 @@ class ControllerNode(Node):
         ax7.set_xlabel('Time')
         ax7.set_ylabel('Lidar Cost')
         ax7.grid(True)
-        ax8.plot(t, gap_alpha, marker='s', color='tab:gray')
-        ax8.set_title('Gap heading offset')
+        if self.mppi_ctrl.mode == 'waypoint':
+            ax8.plot(t, cte_m, marker='s', color='tab:gray')
+            ax8.set_title('Crosstrack error')
+            ax8.set_ylabel('m')
+        else:
+            ax8.plot(t, gap_alpha, marker='s', color='tab:gray')
+            ax8.set_title('Gap heading offset')
+            ax8.set_ylabel('rad')
         ax8.set_xlabel('Time')
-        ax8.set_ylabel('rad')
         ax8.grid(True)
 
         plt.tight_layout()
@@ -126,9 +148,13 @@ class ControllerNode(Node):
             csv_path,
             np.asarray(controls, dtype=np.float64),
             delimiter=',',
-            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,clearance_heading,gap_alpha,t',
+            header='v,delta,ess,lat_cost,progress_cost,heading_cost,lidar_cost,clearance_heading,gap_alpha,cte_m,s_m,t',
             comments='',
         )
+        if self.mppi_ctrl.mode == 'waypoint':
+            self.get_logger().info(
+                f'Final crosstrack {cte_m[-1]:.3f} m at arc {s_m[-1]:.2f} m'
+            )
         self.get_logger().info(f'Saved {plot_path} and {csv_path}')
         try:
             plt.show()
