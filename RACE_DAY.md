@@ -103,7 +103,8 @@ bash ~/car2_ws/scripts/car.sh car1 disparity
 
 ```bash
 bash ~/car2_ws/scripts/car.sh car1 disparity \
-  -p side_target_clearance:=0.50
+  -p min_speed:=0.55 \
+  -p max_speed:=0.60
 ```
 
 目前沒有實車 bag 可以證明 0.45／0.50 m 哪個最合適；不宣稱一定不擦邊。
