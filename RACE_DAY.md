@@ -1,3 +1,5 @@
+> 歷史流程參考：目前的最終操作步驟與驗證狀態以 [FINAL_RUNBOOK.md](FINAL_RUNBOOK.md) 為準。本文件保留舊版流程，可能包含舊分支、初始定位方式或測試狀態。
+
 # Car 1：建圖時切換控制器，搬車後重新定位並用 MPPI 循跡
 
 Branch：`feature/slam-race-ready`。這份文件取代舊版「SLAM 全程不能關」的現場流程。原本 mapping／EKF 設定保留；新增保存 pose graph、載入定位、disparity 牆距修正。**不修改或代為啟動 Everett 的 MPPI。**

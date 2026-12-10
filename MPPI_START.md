@@ -1,3 +1,5 @@
+> 歷史流程參考：目前的最終操作步驟與驗證狀態以 [FINAL_RUNBOOK.md](FINAL_RUNBOOK.md) 為準。本文件保留舊版流程，可能包含舊分支、初始定位方式或測試狀態。
+
 # Everett MPPI 接線修正版
 
 Branch：`feature/slam-race-ready`。已合併 Everett 在 main 的 `c766a65`（added waypoint tracking），保留他的 MPPI 演算法、速度／轉向限制及原本 `/scan` Reliable QoS。

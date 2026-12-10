@@ -236,3 +236,17 @@ def test_initial_pose_in_wrong_frame_does_not_arm_saved_localization():
     node.initial_cb(request)
     assert node.initial_pose_ns is None
     assert_not_ready(node)
+
+
+def test_manual_reposition_resets_previous_map_tf_progress():
+    node = adapter()
+    node.require_initial_pose = True
+    node.map_tf_advanced = True
+    node.last_published_stamp = 9_950_000_000
+    request = NS(header=NS(frame_id='map'), pose=NS(pose=NS(
+        position=NS(x=1., y=-2.), orientation=NS(x=0., y=0., z=0., w=1.))))
+    node.initial_cb(request)
+    assert node.initial_pose_ns == 10_000_000_000
+    assert node.map_tf_advanced is False
+    assert node.last_published_stamp is None
+    assert_not_ready(node)  # needs a scan newer than this positioning request

@@ -1,0 +1,19 @@
+{
+  "tested_base_commit": "9f2bb48eda25e7d36644a9f5cadd39845783675d",
+  "branch": "feature/slam-race-ready",
+  "field_test_date": "2026-12-09",
+  "field_test_evidence": "User reports the current branch and final smoothed track ran successfully; not independently replayed on hardware here.",
+  "field_confirmed_localization_ekf_frequency_hz": 50.0,
+  "controller_target_frequency_hz": 20.0,
+  "race_track_sha256": {
+    "centerline_preview.png": "babf901120f248872fc593637cf5215b1e7d555555576401e4b808cbb22a8b00",
+    "centerline_report.json": "a750ddec09d4ed24f0d03245014f04addb4a4c2eaae3a0b9cc91bd03a263d254",
+    "centerline_waypoints.csv": "d18addc985cd7da36e942bb92ee94ddcafb60d606d013ab239fb3efa629efd5e",
+    "session.json": "424a4d52dfdc301902934163eeb4befc1a89b3717fe86631b79bc688135deab2",
+    "track.data": "b86f870427d4f10924860bf30d7251a04c0207b947b441e7192d690ecf6872d1",
+    "track.pgm": "34955097e95a771fcf74ad7164c70522bd6dca9af81fc9d1df3fce627e793d9f",
+    "track.posegraph": "c9913bcb7db0584f6082555bacb84c62efd045f1d2e0599af75c1fe9f3ded92e",
+    "track.yaml": "a6a1b1d54024aa35e83bfa64e194e035acd91b0e9662263100e1f12f2a46fb37"
+  },
+  "interpretation": "Preserve these bytes as the successful reference. Steering feasibility estimate remains false; do not change it to claim hardware calibration."
+}

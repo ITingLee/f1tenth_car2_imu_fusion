@@ -80,6 +80,8 @@ class SlamPose(Node):
             return
         self.initial_pose_ns = self.get_clock().now().nanoseconds
         self.initial_pose_matched = False
+        self.map_tf_advanced = False
+        self.last_published_stamp = None
 
     def slam_cb(self, msg):
         stamp_ns = msg.header.stamp.sec*1_000_000_000+msg.header.stamp.nanosec
@@ -111,7 +113,7 @@ class SlamPose(Node):
     def tick(self):
         arrival = time.monotonic()
         if self.require_initial_pose and self.initial_pose_ns is None:
-            self.status(False, 'Waiting for the origin pose')
+            self.status(False, 'Waiting for an initial map pose on /initialpose')
             return
         if (not self.fusion_ok or self.fusion_arrival is None
                 or arrival-self.fusion_arrival > self.p['fusion_timeout']):

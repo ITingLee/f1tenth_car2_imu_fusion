@@ -25,6 +25,13 @@ def startup_pose(x, y, yaw):
             'qx': 0.0, 'qy': 0.0, 'qz': math.sin(half), 'qw': math.cos(half)}
 
 
+def valid_initial_pose(msg):
+    p, q = msg.pose.pose.position, msg.pose.pose.orientation
+    return (msg.header.frame_id == 'map'
+            and all(math.isfinite(v) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+            and abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1.) <= .01)
+
+
 def gate_open(fusion_ok, fusion_age, tf_ok, fusion_timeout):
     return (bool(fusion_ok) and fusion_age is not None and 0.0 <= fusion_age <= fusion_timeout
             and bool(tf_ok))
@@ -78,6 +85,8 @@ class LocalizationStartup(Node):
         for name, default in (('initial_x', 0.0), ('initial_y', 0.0), ('initial_yaw', 0.0),
                               ('scan_period', 0.05), ('stable_time', 1.0), ('fusion_timeout', 0.5)):
             self.declare_parameter(name, default)
+        self.declare_parameter('auto_initial_pose', True)
+        self.auto_initial_pose = bool(self.get_parameter('auto_initial_pose').value)
         self.pose = startup_pose(*(float(self.get_parameter(name).value)
                                   for name in ('initial_x', 'initial_y', 'initial_yaw')))
         self.scan_period = float(self.get_parameter('scan_period').value)
@@ -96,18 +105,38 @@ class LocalizationStartup(Node):
         self.listener = TransformListener(self.tf, self)
         self.create_subscription(Bool, '/fusion/ready', self.fusion_cb, 1)
         self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
+        self.initial_sub = self.create_subscription(
+            PoseWithCovarianceStamped, '/initialpose', self.initial_cb, 1)
         self.create_subscription(PoseStamped, '/localization/pose', self.pose_cb, 10)
         self.get_state = self.create_client(GetState, '/slam_toolbox/get_state')
         self.change_state = self.create_client(ChangeState, '/slam_toolbox/change_state')
         self.create_timer(0.1, self.tick)
+        action = (f'publish the initial map pose ({self.pose["x"]:.2f}, {self.pose["y"]:.2f}, '
+                  f'yaw {float(self.get_parameter("initial_yaw").value):.2f} rad) once'
+                  if self.auto_initial_pose else 'wait for RViz 2D Pose Estimate on /initialpose')
         self.get_logger().info(
             'Hold the car still. SLAM stays inactive until the EKF covers the lidar, '
-            f'then the map origin pose ({self.pose["x"]:.2f}, {self.pose["y"]:.2f}, '
-            f'yaw {float(self.get_parameter("initial_yaw").value):.2f} rad) is published once.')
+            f'then configure/activate SLAM and {action}.')
 
     def fusion_cb(self, msg):
         self.fusion_ok = bool(msg.data)
         self.fusion_arrival = time.monotonic()
+
+    def initial_cb(self, msg):
+        if self.auto_initial_pose:
+            return
+        if not valid_initial_pose(msg):
+            self.get_logger().warning('Ignoring invalid /initialpose; use a finite map-frame pose.')
+            return
+        if self.stage not in ('wait_initial', 'done'):
+            self.get_logger().warning(
+                'SLAM is not ready for the initial pose yet. Wait for the RViz prompt and try again.',
+                throttle_duration_sec=2.0)
+            return
+        self.pose_sent = True
+        self.announced = False
+        self.stage = 'done'
+        self.get_logger().info('Manual initial pose received. Wait for map pose and verify scan/map alignment.')
 
     def pose_cb(self, msg):
         if self.pose_sent and not self.announced and msg.header.frame_id == 'map':
@@ -140,7 +169,7 @@ class LocalizationStartup(Node):
         return scan_tf_usable(age, history)
 
     def tick(self):
-        if self.stage == 'done':
+        if self.stage in ('done', 'wait_initial'):
             return
         if self.stage == 'fusion':
             self._wait_for_ekf('bringup', 'EKF transform covers the lidar. Configuring SLAM.')
@@ -149,7 +178,7 @@ class LocalizationStartup(Node):
             self._wait_for_ekf('publish', 'EKF recovered after the pose-graph load.')
             return
         if self.stage == 'publish':
-            self._publish_origin()
+            self._finish_startup()
             return
         self._advance_slam()
 
@@ -163,7 +192,7 @@ class LocalizationStartup(Node):
             self.stable_since = None
             self.get_logger().info(done_message)
             if nxt == 'publish':
-                self._publish_origin()
+                self._finish_startup()
             return
         reason = wait_reason(self.fusion_ok, age, tf_ok, self.fusion_timeout)
         if reason:
@@ -198,7 +227,7 @@ class LocalizationStartup(Node):
         if transition is None:
             self.stage = 'recover'
             self.stable_since = None
-            self.get_logger().info('SLAM is active. Waiting for the EKF to settle before the origin pose.')
+            self.get_logger().info('SLAM is active. Waiting for the EKF to settle before initial positioning.')
             return
         if transition not in (1, 3):
             self.get_logger().error(
@@ -211,6 +240,13 @@ class LocalizationStartup(Node):
         self.pending = self.change_state.call_async(request)
         name = 'configure' if transition == 1 else 'activate'
         self.get_logger().info(f'SLAM {name} requested.')
+
+    def _finish_startup(self):
+        if not self.auto_initial_pose:
+            self.stage = 'wait_initial'
+            self.get_logger().info('SLAM is ready. Set the initial position and heading with RViz 2D Pose Estimate.')
+            return
+        self._publish_origin()
 
     def _publish_origin(self):
         msg = PoseWithCovarianceStamped()
@@ -229,7 +265,7 @@ class LocalizationStartup(Node):
         yaw = float(self.get_parameter('initial_yaw').value)
         self.get_logger().info(
             f'Published /initialpose at ({self.pose["x"]:.2f}, {self.pose["y"]:.2f}), yaw {yaw:.2f} rad. '
-            'Do not also click 2D Pose Estimate. Start MPPI after the map pose is publishing.')
+            'Start MPPI after the map pose is publishing and scan/map alignment is verified.')
 
 
 def main(args=None):

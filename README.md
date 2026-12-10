@@ -1,3 +1,7 @@
+## 最終操作版
+
+目前使用 `feature/slam-race-ready`。請先看 [FINAL_RUNBOOK.md](FINAL_RUNBOOK.md)：保存 2026-12-09 成功的 track、定位 EKF 50 Hz，以及自動 `(0,0,0)`／RViz 手動初始位置選項。基準檔案可用 `python3 scripts/verify_final_track.py` 核對。
+
 # F1TENTH Car 1 / Car 2 IMU + wheel odometry mapping
 
 Start here: [三個視窗測試步驟](CAR2_START_HERE.md).
