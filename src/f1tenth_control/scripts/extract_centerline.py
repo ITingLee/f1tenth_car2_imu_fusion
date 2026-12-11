@@ -8,6 +8,7 @@ import numpy as np
 import yaml
 from PIL import Image
 from scipy.ndimage import distance_transform_edt, gaussian_filter1d, label, binary_dilation
+from scipy.spatial import cKDTree
 from skimage.morphology import skeletonize
 import networkx as nx
 import matplotlib
@@ -48,10 +49,15 @@ def resample(p, spacing):
 
 def clearance(p, blocked, resolution):
     """Exact point-to-closed-cell-square distances, with the image border blocked."""
+    tree = cKDTree(blocked)
+    nearest, _ = tree.query(p)
+    # A square is at most sqrt(0.5) pixels from its center. This search
+    # therefore includes every square that could beat the nearest-center cell.
+    neighbors = tree.query_ball_point(p, nearest+np.sqrt(.5)+1e-10)
     result = []
-    for chunk in np.array_split(p, max(1, int(np.ceil(len(p)/128)))):
-        delta = np.maximum(np.abs(chunk[:, None, :]-blocked[None, :, :])-.5, 0.)
-        result.extend(np.sqrt(np.sum(delta*delta, axis=2)).min(axis=1)*resolution)
+    for point, indices in zip(p, neighbors):
+        delta = np.maximum(np.abs(point-blocked[indices])-.5, 0.)
+        result.append(np.sqrt(np.sum(delta*delta, axis=1)).min()*resolution)
     return np.asarray(result)
 
 
@@ -63,6 +69,58 @@ def validate_loop(p, blocked, resolution):
     return max(0., float(values.min()-gap/2)), dense, values
 
 
+def steering_angles(p, resolution, wheelbase):
+    """Discrete bicycle-model estimate from three consecutive path points."""
+    incoming = (p-np.roll(p, 1, axis=0))*resolution
+    outgoing = (np.roll(p, -1, axis=0)-p)*resolution
+    denominator = (np.linalg.norm(incoming, axis=1)*
+                   np.linalg.norm(outgoing, axis=1)*
+                   np.linalg.norm(incoming+outgoing, axis=1))
+    cross = incoming[:, 0]*outgoing[:, 1]-incoming[:, 1]*outgoing[:, 0]
+    curvature = np.divide(2*cross, denominator, out=np.zeros_like(cross),
+                          where=denominator > 1e-12)
+    invalid = denominator <= 1e-12
+    curvature[invalid] = np.inf
+    return np.arctan(wheelbase*curvature)
+
+
+def smooth_loop(p, blocked, resolution, required, wheelbase, smooth_distance):
+    """Round small bends, choosing only full-loop clearance-checked candidates.
+
+    Unlike the old pass, smoothing may use spare corridor width instead of
+    insisting on the original maximum-clearance skeleton. If no candidate
+    improves peak estimated steering, return the original path unchanged.
+    """
+    before = steering_angles(p, resolution, wheelbase)
+    best = p.copy()
+    best_score = (float(np.max(np.abs(before))), float(np.mean(before**2)))
+    selected_sigma = 0.
+    spacing = np.linalg.norm(np.roll(p, -1, axis=0)-p, axis=1).mean()*resolution
+    area = abs(np.sum(p[:, 0]*np.roll(p[:, 1], -1)-p[:, 1]*np.roll(p[:, 0], -1)))
+    if smooth_distance <= 0:
+        return best, selected_sigma, before
+    scales = np.unique(np.r_[np.arange(.05, smooth_distance, .05), smooth_distance])
+    # Evaluate strongest smoothing first; exact clearance is checked only when
+    # a candidate improves the steering score.
+    for sigma_m in scales[::-1]:
+        smooth = gaussian_filter1d(p, sigma=sigma_m/spacing, axis=0, mode='wrap')
+        for blend in (1., .75, .5, .25):
+            trial = resample(p*(1-blend)+smooth*blend, .05/resolution)
+            trial_area = abs(np.sum(trial[:, 0]*np.roll(trial[:, 1], -1)-
+                                    trial[:, 1]*np.roll(trial[:, 0], -1)))
+            if trial_area < .5*area:
+                continue
+            angles = steering_angles(trial, resolution, wheelbase)
+            score = (float(np.max(np.abs(angles))), float(np.mean(angles**2)))
+            if score >= best_score:
+                continue
+            minimum, _, _ = validate_loop(trial, blocked, resolution)
+            if minimum < required:
+                continue
+            best, best_score, selected_sigma = trial, score, float(sigma_m)
+    return best, selected_sigma, before
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('map_yaml')
@@ -71,9 +129,16 @@ def main():
     ap.add_argument('--car-width', type=float, default=.35)
     ap.add_argument('--margin', type=float, default=.05)
     ap.add_argument('--direction', choices=['ccw', 'cw'], default='ccw')
+    ap.add_argument('--smooth-distance', type=float, default=.45, help='Maximum Gaussian smoothing scale in meters; 0 keeps the old path')
+    ap.add_argument('--wheelbase', type=float, default=.33, help='Bicycle-model wheelbase in meters; match the controller')
+    ap.add_argument('--max-steer', type=float, default=.26, help='Symmetric steering limit in radians, used for the discrete feasibility check')
     args = ap.parse_args()
-    if args.car_width <= 0 or args.margin < 0:
-        ap.error('car-width must be positive and margin nonnegative')
+    if not all(np.isfinite(v) for v in (args.car_width, args.margin, args.smooth_distance,
+                                       args.wheelbase, args.max_steer)):
+        ap.error('numeric options must be finite')
+    if (args.car_width <= 0 or args.margin < 0 or args.smooth_distance < 0 or
+            args.wheelbase <= 0 or not 0 < args.max_steer < np.pi/2):
+        ap.error('width/wheelbase must be positive; margin/smoothing nonnegative; max-steer between 0 and pi/2')
     source = Path(args.map_yaml).expanduser().resolve()
     meta = yaml.safe_load(source.read_text())
     if meta.get('mode', 'trinary') != 'trinary':
@@ -132,6 +197,9 @@ def main():
         if value >= base_min-.001:
             p = trial
             break
+    required = args.car_width/2+args.margin
+    p, smoothing_sigma, steering_before = smooth_loop(
+        p, blocked, resolution, required, args.wheelbase, args.smooth_distance)
     # Convert pixel centers using YAML origin yaw, then choose explicit travel direction.
     local = np.column_stack([(p[:, 0]+.5)*resolution, (h-.5-p[:, 1])*resolution])
     yaw0 = origin[2]
@@ -143,8 +211,9 @@ def main():
     start = int(np.argmin(np.linalg.norm(world, axis=1)))
     p = np.roll(p, -start, axis=0); world = np.roll(world, -start, axis=0)
     minimum, dense, distances = validate_loop(p, blocked, resolution)
-    required = args.car_width/2+args.margin
     clearance_ok = minimum >= required
+    steering = steering_angles(p, resolution, args.wheelbase)
+    steering_ok = bool(np.max(np.abs(steering)) <= args.max_steer+1e-9)
     out = Path(args.output_dir).expanduser().resolve(); out.mkdir(parents=True, exist_ok=True)
     tangent = np.roll(world, -1, axis=0)-np.roll(world, 1, axis=0)
     angles = np.degrees(np.arctan2(tangent[:, 1], tangent[:, 0]))
@@ -165,7 +234,14 @@ def main():
                   track_length_m=float(np.linalg.norm(np.roll(world, -1, axis=0)-world, axis=1).sum()),
                   csv_columns=['x_m', 'y_m', 'yaw_deg'], csv_has_header=False,
                   skeleton_erosion_threshold_m=threshold,
-                  vehicle_validation='Not performed; width-only clearance does not check full vehicle footprint or steering limits')
+                  smoothing_sigma_m=smoothing_sigma,
+                  max_estimated_steering_before_rad=float(np.max(np.abs(steering_before))),
+                  max_estimated_steering_rad=float(np.max(np.abs(steering))),
+                  max_estimated_steering_deg=float(np.degrees(np.max(np.abs(steering)))),
+                  estimated_steering_limit_rad=args.max_steer,
+                  estimated_steering_check_passed=steering_ok,
+                  wheelbase_m=args.wheelbase,
+                  vehicle_validation='Discrete three-point curvature estimate only; full vehicle footprint, continuous curvature and tracking/localization errors not validated')
     (out/'centerline_report.json').write_text(json.dumps(report, indent=2)+'\n')
     fig, ax = plt.subplots(figsize=(9, 9))
     # Plot in pixel coordinates so image and path cannot disagree on origin/flip/rotation.
@@ -174,15 +250,23 @@ def main():
     ax.plot(closed[:, 0], closed[:, 1], color='tab:blue', lw=1.8, label='Review centerline')
     bad = distances < required
     ax.scatter(dense[bad, 0], dense[bad, 1], s=4, c='red', label='Below requested clearance')
+    tight = np.abs(steering) > args.max_steer+1e-9
+    if np.any(tight):
+        ax.scatter(p[tight, 0], p[tight, 1], s=12, c='darkorange',
+                   label='Estimated steering exceeds limit', zorder=3)
     if removed:
         removed_xy = np.asarray(removed)
         ax.scatter(removed_xy[:, 0], removed_xy[:, 1], marker='x', c='orange', s=40, label='Explicitly removed isolated noise')
     ax.plot(p[0, 0], p[0, 1], 'go', label='Start')
-    ax.set_title(f'Closed loop: minimum clearance >= {minimum:.3f} m; required {required:.3f} m')
+    ax.set_title(f'Clearance >= {minimum:.3f} m (required {required:.3f} m)\n'
+                 f'Estimated peak steering {np.degrees(np.max(np.abs(steering))):.1f} deg '
+                 f'(limit {np.degrees(args.max_steer):.1f} deg)')
     ax.set_xlabel('Map pixel column'); ax.set_ylabel('Map pixel row'); ax.legend(fontsize=8)
     fig.tight_layout(); fig.savefig(out/'centerline_preview.png', dpi=150); plt.close(fig)
     print(json.dumps(report, indent=2))
     print('CSV columns: x_m,y_m,yaw_deg (no header, no speed). '+('Clearance check passed; vehicle validation still required.' if clearance_ok else 'Requested clearance NOT met. Do not drive this CSV.'))
+    if not steering_ok:
+        print('Estimated steering limit NOT met. Smoothing alone has not made this route feasible at the configured limit.')
 
 
 if __name__ == '__main__':

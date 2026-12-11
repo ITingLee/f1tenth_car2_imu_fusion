@@ -62,6 +62,10 @@ def controller():
                      fusion_ok=True, fusion_received=time.monotonic(),
                      last_scan_stamp_ns=None, scan_timeout_ns=250_000_000).items():
         setattr(d, k, v)
+    d.side_target_clearance = .45
+    d.side_stop_distance = .22
+    d.side_steering_gain = .65
+    d.side_max_correction = .08
     d.watchdog_clock = NS(now=lambda: NS(nanoseconds=10_000_000_000))
     d.get_clock = lambda: NS(now=lambda: NS(nanoseconds=10_000_000_000))
     d.publish_drive = lambda steering, speed: setattr(d, 'result', (steering, speed))

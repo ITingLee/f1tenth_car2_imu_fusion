@@ -1,0 +1,9 @@
+{
+  "sha256": {
+    "track.yaml": "a6a1b1d54024aa35e83bfa64e194e035acd91b0e9662263100e1f12f2a46fb37",
+    "track.pgm": "34955097e95a771fcf74ad7164c70522bd6dca9af81fc9d1df3fce627e793d9f",
+    "track.posegraph": "c9913bcb7db0584f6082555bacb84c62efd045f1d2e0599af75c1fe9f3ded92e",
+    "track.data": "b86f870427d4f10924860bf30d7251a04c0207b947b441e7192d690ecf6872d1"
+  },
+  "purpose": "same stationary snapshot; YAML/PGM for CSV, posegraph/data for SLAM localization"
+}

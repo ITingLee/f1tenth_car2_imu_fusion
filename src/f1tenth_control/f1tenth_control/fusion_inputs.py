@@ -75,7 +75,7 @@ class FusionInputs(Node):
         super().__init__('fusion_inputs')
         defaults = dict(imu_topic='', odom_topic='/odom', base_frame='base_link',
                         imu_frame_override='', gyro_units='rad_s', wheel_vx_sign=1.0,
-                        sensor_timeout=0.3, stamp_tolerance=0.3,
+                        sensor_timeout=1.0, stamp_tolerance=0.3,
                         gyro_variance_floor=0.0025, wheel_variance_floor=0.04)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
