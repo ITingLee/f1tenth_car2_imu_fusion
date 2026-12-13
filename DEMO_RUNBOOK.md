@@ -1,192 +1,121 @@
-# Car 1 demo runbook
+# Car 1 demo guide
 
-**Monday: map the new venue and prepare its centerline. Tuesday: load Monday’s map, initialize localization, then hand over to Everett for MPPI.** Use the `feature/slam-race-ready` branch for both days. The repository’s `race_track/` folder is the previous test track. Use the new Monday session for this venue.
+**Monday: map the new track and make the waypoint file. Tuesday: load Monday's map, localize the car, and hand over to Everett for MPPI.**
 
-This guide assumes the assigned vehicle is **Car 1**, the Jetson checkout is `~/car2_ws`, and the visualizer and centerline script run in Ubuntu (for example, in UTM). Car 1 uses ROS domain **51** and the tested wheel velocity sign **`-1.0`**. If the car assignment changes, confirm the hardware settings for that car before proceeding.
+Use **Car 1**, **ROS domain 51**, and branch **`feature/slam-race-ready`**. Use Monday's new map and waypoints together. The repository's `race_track/` folder is from the old venue.
 
-## 1. Prepare the computers and terminals
+## Before Monday: update the software once
 
-One teammate should operate the joystick and watch the car. Another can run the terminals and watch RViz. Everett owns MPPI setup, start and stop. The mapping operator hands him the waypoint file, ROS domain and confirmed localization status.
-
-Use the lab’s actual Jetson IP, login and network. From an **Ubuntu laptop terminal**, set the IP and connect:
-
-```bash
-read -rp 'Car 1 Jetson IP address: ' CAR_IP
-ssh "orin@$CAR_IP"
-```
-
-`orin` is the login used in the previous test. Use the assigned login if it differs. An SSH terminal runs commands **on the car**. A laptop terminal that has not entered SSH runs commands **on the laptop**.
-
-| Terminal | Where it runs | What it does |
-|---|---|---|
-| **Car A** | SSH to the Jetson | LiDAR |
-| **Car B** | SSH to the same Jetson | Joystick, VESC and command mux |
-| **Car C** | SSH to the same Jetson | Monday mapping or Tuesday localization |
-| **Car D** | SSH to the same Jetson | Monday Disparity Extender, if used |
-| **Car E** | SSH to the same Jetson | Checks and save commands |
-| **Laptop RViz** | Ubuntu laptop, outside SSH | Shows live LiDAR, map and pose |
-| **Laptop Files** | Ubuntu laptop, outside SSH | Copies files and generates the centerline |
-| **Everett** | His existing controller environment | MPPI |
-
-Each long-running command gets its own terminal. A command that keeps printing logs generally stays open. `Ctrl+C` stops the foreground command in that terminal.
-
-On **Car E**, stop any old team launches before updating. Check for local edits first:
+**On the Jetson over SSH**, stop any old launches and check `git status --short` in `~/car2_ws`. If there are local edits, preserve them before updating. From the clean checkout:
 
 ```bash
 cd ~/car2_ws
-git status --short
-```
-
-If there are local changes, check with whoever made them before switching branches. In a clean checkout:
-
-```bash
 git fetch origin
 git switch feature/slam-race-ready
 git pull --ff-only origin feature/slam-race-ready
 bash scripts/build_car.sh
 ```
 
-The build script expects ROS 2 Jazzy and the lab’s `~/f1tenth_ws/install/setup.bash` underlay, which supplies hardware dependencies. If it reports a missing package, use the package list it prints and the lab’s normal setup process. Wait for the build to finish successfully before opening the hardware terminals.
-
-On **Laptop Files**, use a checkout of the same branch. If you do not already have a checkout at `~/car2_replay_ws`, create it:
+**On the Ubuntu laptop (UTM), outside SSH**, use the same branch in `~/car2_replay_ws`. If you need a fresh copy:
 
 ```bash
-git clone --branch feature/slam-race-ready --single-branch \
-  https://github.com/ITingLee/f1tenth_car2_imu_fusion.git "$HOME/car2_replay_ws"
+git clone -b feature/slam-race-ready https://github.com/ITingLee/f1tenth_car2_imu_fusion.git ~/car2_replay_ws
 ```
 
-If it already exists, check for edits, then switch and pull the same branch as on the car. This laptop checkout supplies the RViz configurations and the Python centerline script. For a laptop missing the Python dependencies, the Ubuntu packages used by this workflow are:
+## Monday: map the new track
 
-```bash
-sudo apt install python3-numpy python3-scipy python3-skimage python3-pil \
-  python3-yaml python3-matplotlib python3-networkx
-```
+**1. Start the hardware.** Open two SSH terminals to the same Jetson (`ssh orin@CAR_IP`, replacing `CAR_IP` with the actual address). Keep both terminals open. Reuse the running launch if either one is already up.
 
-### Start hardware on each day
-
-**Car A:**
+**Car terminal 1 · LiDAR**
 ```bash
 bash ~/car2_ws/scripts/car.sh car1 sensors
 ```
 
-**Car B:**
+**Car terminal 2 · joystick and motor interface**
 ```bash
 bash ~/car2_ws/scripts/car.sh car1 teleop
 ```
 
-If the corresponding hardware launch is already running, reuse it. The teleop launch also brings up the motor interface. The expected joystick behavior is **hold LB for manual control**, **hold RB for autonomous control**, and **release the active button to stop**. Test the actual behavior with the car secured and the wheels off the ground before driving. Confirm manual steering and stopping. Verify that RB enables the chosen controller and that releasing RB stops it during a stand check. If the car is lifted or moved after starting fusion or localization, put it back on the ground, restart Car C and initialize again before driving. Keep the joystick centered while switching modes and use one control mode at a time.
+**2. Start mapping.** Place the car flat at a recognizable starting point. Take a photo of its position and heading for Tuesday. Keep it still for gyro calibration. In **car terminal 3**:
 
-For manual ROS commands in **Car E**, load this once per terminal:
+```bash
+bash ~/car2_ws/scripts/car.sh car1 mapping \
+  start_controller:=false wheel_vx_sign:=-1.0
+```
+
+In another SSH terminal, check fusion. Wait for `data: true` before driving.
+
+```bash
+bash ~/car2_ws/scripts/car.sh car1 check
+```
+
+**3. Open RViz and drive a lap.** On the **laptop, outside SSH**, open the live mapping view:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/car2_ws/install/setup.bash
 export ROS_DOMAIN_ID=51
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 unset ROS_LOCALHOST_ONLY
+rviz2 -d ~/car2_replay_ws/src/f1tenth_control/rviz/slam_mapping.rviz
 ```
 
-The `car.sh car1 …` commands set this domain automatically. Use the same domain and network discovery on the laptop and Everett’s computer. SSH can work even when ROS discovery does not.
-
-## 2. Monday: build a map of the new venue
-
-1. **Choose a recognizable starting spot and heading.** Place the car flat on the ground. Take a photo facing the same way as the car and note nearby landmarks so Tuesday’s operator can find the spot again. Keep the car still during gyro calibration.
-2. In **Car C**, start mapping. The mapping launch also records a bag under `~/car2_ws/bags/` by default. The separate driving command comes later.
-
-   ```bash
-   bash ~/car2_ws/scripts/car.sh car1 mapping \
-     start_controller:=false wheel_vx_sign:=-1.0
-   ```
-
-3. In **Car E**, check that the VESC odometry parameter check reports `Boolean value is: False` and the fusion readiness message says `data: true`. The EKF owns `odom → base_link`. If the first sample says false during calibration, wait with the car still and check again.
-
-   ```bash
-   bash ~/car2_ws/scripts/car.sh car1 check
-   ```
-
-4. In **Laptop RViz**, open the mapping view:
-
-   ```bash
-   source /opt/ros/jazzy/setup.bash
-   export ROS_DOMAIN_ID=51
-   export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
-   unset ROS_LOCALHOST_ONLY
-   rviz2 -d ~/car2_replay_ws/src/f1tenth_control/rviz/slam_mapping.rviz
-   ```
-
-   Look for `Fixed Frame: map`, the `/map` display and live `/scan` points. As the car moves, the map should fill in around it and the scan should stay near the mapped walls. Inspect the full loop for missing sections, doubled walls or obvious distortion.
-
-5. **Drive a mapping lap.** If you want to demonstrate autonomous exploration, start the Disparity Extender in **Car D**:
-
-   ```bash
-   bash ~/car2_ws/scripts/car.sh car1 disparity
-   ```
-
-   The wrapper configures 0.55–0.60 m/s. After the stand check, start with a short stretch and one turn before doing a full lap. Watch for reversed steering, abrupt motion or wall contact. If the car stops repeatedly or cannot follow the course, release RB, stop Car D with `Ctrl+C`, and continue the mapping lap with **LB manual control**. Leave Car C running. If the team opts to use MPPI for exploration, Everett handles a **reactive** run before any waypoint CSV exists. Stop the previous controller before changing drivers. Run only one autonomous publisher on `/drive`.
-
-6. **Save before stopping SLAM.** Stop the car, release autonomous control, and stop Car D (or ask Everett to stop any running controller). Keep the car still on the ground and leave **Car C** running until the save finishes. In **Car E**:
-
-   ```bash
-   bash ~/car2_ws/scripts/car.sh car1 save-session
-   ```
-
-   Wait for both `Session saved:` and `Localization graph:`. Copy the full paths from the output. The session contains `track.yaml`, `track.pgm`, `track.posegraph`, `track.data` and `session.json`. The shorter `save` command only saves the occupancy image and YAML. After a successful save, stop Car C and wait for the bag recorder to close before copying a bag or moving the car.
-
-## 3. Monday: generate the centerline and prepare Tuesday’s files
-
-In **Laptop Files**, outside SSH, enter the Jetson IP and the exact path printed after `Session saved:` (the directory, without the `/track` suffix). Keep using this same terminal so the variables remain available:
+To use Disparity Extender, open a separate SSH terminal:
 
 ```bash
-read -rp 'Car 1 Jetson IP address: ' CAR_IP
-read -rp 'Session saved directory from the Jetson: ' CAR_SESSION
-RESULT_DIR="$HOME/Downloads/car1_results/$(basename "$CAR_SESSION")"
-mkdir -p "$RESULT_DIR"
-scp "orin@$CAR_IP:$CAR_SESSION/track.yaml" \
-    "orin@$CAR_IP:$CAR_SESSION/track.pgm" \
-    "orin@$CAR_IP:$CAR_SESSION/track.posegraph" \
-    "orin@$CAR_IP:$CAR_SESSION/track.data" \
-    "orin@$CAR_IP:$CAR_SESSION/session.json" "$RESULT_DIR/"
+bash ~/car2_ws/scripts/car.sh car1 disparity
 ```
 
-Check that the transfer finished, then generate the path in that folder. The command below produces a **counterclockwise** loop. Change `ccw` to `cw` if Tuesday’s run is clockwise.
+The expected joystick controls are **LB for manual** and **RB for autonomous**. Verify the controls and release-to-stop with the wheels off the ground. If you lift the car after starting mapping, put it back at the start and restart mapping before driving. Start with a short run. If Disparity struggles, release RB and stop it with `Ctrl+C`. Everett can try reactive MPPI, or you can finish the lap manually with LB. **Keep mapping running and use one autonomous controller at a time.** In RViz, check that the map covers the whole loop and the scan lines up with the walls.
+
+**4. Save the map.** Stop the car and the driving controller. Leave **car terminal 3** running while you save. In another SSH terminal:
+
+```bash
+bash ~/car2_ws/scripts/car.sh car1 save-session
+```
+
+Copy the full directory printed after **`Session saved:`**. The session includes the map image and the two files needed to reload the SLAM pose graph. Once the save succeeds, stop mapping with `Ctrl+C` and let the recorder finish before moving the car.
+
+**5. Generate the centerline and send it back.** Run these commands in the **same laptop terminal, outside SSH**. When prompted, paste the exact `Session saved:` directory, without `/track` at the end.
+
+```bash
+read -rp 'Jetson IP: ' car_ip
+read -rp 'Saved session directory: ' session_dir
+scp -r "orin@$car_ip:$session_dir" "$HOME/Downloads/"
+result_dir="$HOME/Downloads/$(basename "$session_dir")"
+```
+
+Once the copy finishes, run this in the same terminal. `ccw` is counterclockwise. Use `cw` for clockwise.
 
 ```bash
 python3 ~/car2_replay_ws/src/f1tenth_control/scripts/extract_centerline.py \
-  "$RESULT_DIR/track.yaml" --output-dir "$RESULT_DIR" --direction ccw
-xdg-open "$RESULT_DIR/centerline_preview.png"
-cat "$RESULT_DIR/centerline_report.json"
+  "$result_dir/track.yaml" --output-dir "$result_dir" --direction ccw
+xdg-open "$result_dir/centerline_preview.png"
+cat "$result_dir/centerline_report.json"
 ```
 
-Check that the preview shows one closed loop through clear track space, in the intended direction, and that `clearance_check_passed` is `true`. It checks distance from the centerline to mapped obstacles. It does not validate the full vehicle footprint. Orange markers indicate turns above the estimated steering threshold. Show any such sections to Everett and verify them during a short test before attempting the full demo. If the path crosses a barrier, uses the wrong loop, or cannot be extracted, revisit the map and remap if needed. Leave the tracked baseline files in `race_track/` available for the old venue.
-
-After reviewing the preview, put the CSV and its report next to the matching graph already on the car:
+Check for one closed loop on the track and `clearance_check_passed: true`. Show Everett any tight turns marked in the preview before testing. Then send the waypoint CSV back to the **same session directory** on the Jetson:
 
 ```bash
-scp "$RESULT_DIR/centerline_waypoints.csv" \
-    "$RESULT_DIR/centerline_preview.png" \
-    "$RESULT_DIR/centerline_report.json" "orin@$CAR_IP:$CAR_SESSION/"
-printf 'Tuesday graph: %s/track\nTuesday CSV on Jetson: %s/centerline_waypoints.csv\n' \
-  "$CAR_SESSION" "$CAR_SESSION"
+scp "$result_dir/centerline_waypoints.csv" "orin@$car_ip:$session_dir/"
+printf 'Tuesday session directory: %s\n' "$session_dir"
 ```
 
-**Before leaving Monday**, keep a backup of the complete laptop result folder. In your team notes, record the two printed paths, the actual car IP, the direction (CW/CCW), and a photo of the starting position and heading. If Everett runs MPPI on a separate computer, give him the CSV from **this same session** and confirm his local path to it. A successful waypoint file is a headerless `x_m,y_m,yaw_deg` CSV. Keep it paired with the graph that produced its coordinate frame.
+**Before leaving:** save the printed directory and the start photo in the team notes. Keep the laptop copy of the session. If Everett runs MPPI on his own computer, give him the new CSV and confirm where he saved it.
 
-## 4. Tuesday: initialize localization on Monday’s map
+## Tuesday: localize and hand over to Everett
 
-Start Car A and Car B as above. Place the car in a recognizable spot facing the intended driving direction. Keep it still while the gyro calibrates. Leave the mapping and disparity launches off.
-
-In **Car C**, enter the full path from Monday’s `Localization graph:` line. The value ends in `/track`. That is the common prefix of `.posegraph` and `.data`.
+**1. Restart LiDAR and teleop** using the two hardware commands from Monday. Put the car on the track facing the intended driving direction and keep it still. In **car terminal 3**, enter Monday's saved session directory:
 
 ```bash
-read -rp 'Monday localization graph path (ending in /track): ' GRAPH
+read -rp 'Monday session directory: ' session_dir
 bash ~/car2_ws/scripts/car.sh car1 localization \
-  graph:="$GRAPH" auto_initial_pose:=false \
+  graph:="$session_dir/track" auto_initial_pose:=false \
   wheel_vx_sign:=-1.0 ekf_frequency:=50.0
 ```
 
-Use this **manual initial pose** mode when the start position or heading may differ from Monday. If the car is truly at the saved map’s `(0,0,0)` pose, the alternative is `auto_initial_pose:=true initial_x:=0.0 initial_y:=0.0 initial_yaw:=0.0` in the same launch. This uses the map’s origin and heading. A similar-looking spot or a flipped car is reason to use the manual mode.
+If the car is exactly at the saved map origin **and** facing its original direction, you can choose automatic initialization by replacing `auto_initial_pose:=false` with `auto_initial_pose:=true initial_x:=0.0 initial_y:=0.0 initial_yaw:=0.0`.
 
-In **Laptop RViz**, load the same ROS settings as Monday, but open the localization view:
+**2. Set the initial pose and check it.** On the **laptop, outside SSH**:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -196,42 +125,27 @@ unset ROS_LOCALHOST_ONLY
 rviz2 -d ~/car2_replay_ws/src/f1tenth_control/rviz/slam_localization.rviz
 ```
 
-1. Wait for Car C to print **`SLAM is ready. Set the initial position and heading with RViz 2D Pose Estimate.`** In manual mode, click **2D Pose Estimate**, press down where the car actually sits on the map, drag in the direction the **front of the car** faces, then release. The arrow gives SLAM an initial guess.
-2. Check that the live scan lines up with the mapped walls and that the pose points along the intended direction. If it is off, keep the controller stopped, set a better pose, and check alignment again.
-3. In **Car E**, using the ROS environment from step 1, check both outputs. If either command waits, press `Ctrl+C` and use the troubleshooting table.
-
-   ```bash
-   ros2 topic echo /localization/ready --once
-   ros2 topic echo /localization/pose --once
-   ```
-
-   Continue when readiness is **`data: true`**, the pose header says **`frame_id: map`**, and the scan alignment looks right. A ready flag confirms the required data is available. The RViz overlay is the check for alignment with the actual track.
-
-## 5. Hand over to Everett and finish the demo
-
-Tell Everett: **“Car 1, domain 51. Localization is ready and the scan aligns with Monday’s map. Use Monday’s centerline CSV in waypoint mode. Disparity is stopped.”** Send him the exact CSV path on his machine. If MPPI runs elsewhere, confirm his computer can see `/localization/pose` and `/localization/ready`. Leave LiDAR, teleop and localization running.
-
-Everett starts and monitors MPPI. The joystick operator handles enable and stop, and starts with the short test agreed with Everett before running the planned demo. If tracking looks wrong or the pose jumps, release RB and ask Everett to stop MPPI. Recheck localization before restarting.
-
-At the end, release RB and stop MPPI first. If needed, with no autonomous controller running, issue zero commands from **Car E**:
+For manual mode, wait for **`SLAM is ready. Set the initial position...`** in car terminal 3. In RViz, choose **2D Pose Estimate**. Click where the car is, drag toward the actual **front of the car**, then release. Check that the live scan matches the mapped walls. In another SSH terminal:
 
 ```bash
-bash ~/car2_ws/scripts/car.sh car1 stop
+source /opt/ros/jazzy/setup.bash
+source ~/car2_ws/install/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+unset ROS_LOCALHOST_ONLY
+ros2 topic echo /localization/ready --once
+ros2 topic echo /localization/pose --once
 ```
 
-Stop Car C. If a bag was recording, allow it to finish writing. Shut down the hardware terminals you started when the team is done with the car.
+Look for **`data: true`** and **`frame_id: map`**. If the scan is shifted from the walls, set the pose again while the controller is stopped.
 
-## If something gets stuck
+**3. Tell Everett when localization is ready.** Give him Monday's `centerline_waypoints.csv` path and confirm **domain 51**, scan alignment, and that Disparity is stopped. Leave LiDAR, teleop, and localization running. Everett starts MPPI in waypoint mode. If he uses another computer, he needs the CSV on that computer and access to the same ROS topics.
 
-| Symptom | What to check first |
-|---|---|
-| `Cannot find /vesc_to_odom_node` | Confirm Car B is still running on the same Jetson, check its logs, and verify domain 51. If the node exists but `publish_tf` is true, confirm the active teleop configuration before starting fusion. |
-| `/fusion/ready` stays false | Keep the car still during calibration. Check that `/odom` and `/sensors/imu/raw` are arriving. If fusion lost data after it became ready, stop driving and restart Car C once the hardware data is back. |
-| No `/scan` or RViz sees nothing | Check Car A logs. In Car E run `ros2 topic hz /scan`. If the Jetson sees scans but the laptop does not, check domain 51, the network and ROS discovery on both computers. |
-| `queue is full` repeats or no map/pose | Check Car C logs and that `odom → laser` exists with `ros2 run tf2_ros tf2_echo odom laser`. For cross-computer RViz or MPPI, check machine clocks as well as discovery. Verify Car C is in the intended mode before restarting it. |
-| Localization never gets ready after clicking RViz | Wait for the manual-pose prompt, then click again in the correct map location and heading. Check `ros2 run tf2_ros tf2_echo map base_link` and whether the scan matches the walls. |
-| Graph file missing | Compare the prefix with Monday’s printed line. Both `track.posegraph` and `track.data` must be in the same session directory on the Jetson. |
-| Car receives commands but will not move | Check the active controller with `ros2 topic info /drive -v`, then verify the joystick enable and which mux output the VESC command node subscribes to. Ask Everett to check readiness in waypoint mode. |
-| The layout changed again on Tuesday | Recheck the map against the physical layout. If walls or barriers have moved enough that Monday’s map and route no longer match, repeat Monday’s workflow for the current layout. |
+Start with a short test. To end the run, release RB and have Everett stop MPPI first. Then stop localization and the hardware launches you started.
 
-The command paths and launch arguments in this guide were checked against the demo branch. Monday’s new map and Tuesday’s run need to be checked on site.
+## If a step gets stuck
+
+- **Fusion stays false:** keep the car still. Check the teleop logs and confirm that wheel odometry and IMU data are arriving. Wait for gyro calibration before trying again.
+- **RViz shows no data:** check that the laptop and Jetson are on the same network and ROS domain 51. The laptop runs RViz locally.
+- **Localization cannot load the map:** confirm the path points to Monday's session and that it contains both `track.posegraph` and `track.data`.
+- **The centerline script reports a missing Python package:** on Ubuntu, install `python3-numpy python3-scipy python3-skimage python3-pil python3-yaml python3-matplotlib python3-networkx` with `sudo apt install`.
