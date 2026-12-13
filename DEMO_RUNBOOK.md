@@ -169,3 +169,79 @@ After each change, test the same short stretch and one turn. If behavior gets wo
 
 The disparity threshold (0.25 m) and the safety margin (0.18 m) are constants in the current Python code. The `-p` options above apply only to the Disparity node used for mapping.
 
+## Troubleshooting appendix
+
+**If the car moves unexpectedly:** release RB (or LB if driving manually), center the joystick, and stop the driving controller with `Ctrl+C`. If Everett started MPPI, ask him to stop it. Keep the car still while diagnosing. For a Disparity-only problem on Monday, leave mapping running so you can finish the same map. Save or screenshot the first error and the command that produced it.
+
+Use a **spare SSH terminal on the Jetson** for the ROS checks below. Set up the terminal once:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/car2_ws/install/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+unset ROS_LOCALHOST_ONLY
+```
+
+### Setup, hardware and mapping
+
+| What you see | What to do |
+|---|---|
+| Git refuses to switch or pull because of local edits | Run `git status --short` in the repo. Keep the edits and check with the teammate who made them before updating. |
+| Build says `Missing dependencies`, or a launch says `Package ... not found` | Check that you're on the Jetson, on `feature/slam-race-ready`, with ROS Jazzy and the lab's `~/f1tenth_ws/install/setup.bash` available. Follow the missing-package instructions from `scripts/build_car.sh`, then rebuild. If only RViz is missing on the Ubuntu laptop, install `ros-jazzy-rviz2` there. |
+| `Cannot find /vesc_to_odom_node` | Check the teleop terminal for the first error. Start teleop on the same Jetson before retrying mapping or localization. On Car 1, use domain 51. |
+| `publish_tf must be False` | Check which workspace and teleop configuration are active. Use the branch's teleop configuration where VESC `publish_tf` is false. Then restart teleop and retry. EKF publishes `odom → base_link`. |
+| `Stop the previous mapping/fusion/localization launch` | Stop the old launch with `Ctrl+C` in its original terminal and wait for it to exit. Leave sensors and teleop running. Start one mapping or localization launch. |
+| `/fusion/ready` stays false, or fusion reports that it lost data | Hold the car still for gyro calibration. Check `/odom` and `/sensors/imu/raw` with the commands below. Check the fusion log if the streams are present but calibration never completes. If the log says fusion lost data after becoming ready, restore the streams, then restart mapping or localization with the car stationary. |
+| RViz is blank, or Disparity says `LiDAR scan timed out` | Check the sensor launch and `/scan` on the Jetson. If the Jetson sees data and the laptop does not, check the network, ROS domain 51 and discovery settings in both terminals. Use the matching RViz config for mapping or localization. |
+| `Message Filter ... queue is full` repeats, or SLAM keeps waiting for `odom → laser` | Give startup a moment. If it persists, check fusion, live scans, and `odom → laser` with the commands below. If the transform is missing, inspect the EKF and sensor launch logs. If the transform exists but the error persists, look for stale timestamps and check the clocks of the machines exchanging ROS data. |
+
+Run the relevant check **one line at a time**. Press `Ctrl+C` when you have seen several updates or if a command keeps waiting.
+
+```bash
+ros2 node list
+ros2 topic hz /scan
+ros2 topic hz /odom
+ros2 topic hz /sensors/imu/raw
+ros2 run tf2_ros tf2_echo odom laser
+```
+
+### Disparity, saving and centerline
+
+| What you see | What to do |
+|---|---|
+| `Another controller is already running` | Stop the old Disparity or ask Everett to stop MPPI, then start the intended controller. Use `ros2 topic info /drive -v` to check the publishers. |
+| `Invalid side-clearance parameters` or `Invalid speed, steering or front-stop parameters` | Restart Disparity with the plain command to restore defaults. If you retry an override, change just one value. The side target must be greater than the side stop distance, and `min_speed` must be at most `max_speed`. |
+| `No reachable beam has enough clearance`, `Side wall too close`, or `Front clearance below stop threshold` | Release RB. Check where the car stopped and look at the live scan. If it repeats, stop Disparity and finish the mapping lap manually with LB. Keep mapping running. |
+| `save-session` reports a missing service, timeout or serialization error | Keep the car still and mapping open. Check the mapping terminal and confirm the completed map is visible in RViz. Retry once the map and services are responsive. Use the session only after you see `Session saved:` and verify the graph and map files are there. |
+| `Mapping was already paused` or `Unexpected pause state after save` | Keep the car stopped. Check the SLAM terminal and confirm mapping has resumed before attempting another lap or save. If you cannot recover the existing map, restart mapping and save a new session after remapping. |
+| `scp` fails, or the script cannot open `track.yaml` or `track.pgm` | Check the IP, login, and exact printed session directory. Recopy the complete session to the laptop and confirm both map files are together before extracting. |
+| `ModuleNotFoundError` when extracting the centerline | Install the Ubuntu Python dependencies in the laptop terminal, then rerun extraction. |
+
+```bash
+sudo apt install python3-numpy python3-scipy python3-skimage python3-pil \
+  python3-yaml python3-matplotlib python3-networkx
+```
+
+If extraction reports **`No closed corridor loop exists`**, draws the wrong loop, or reports **`clearance_check_passed` as false**, compare the saved map with the physical course. If a barrier or a missing map section breaks the loop, remap and generate a fresh centerline. Review the new preview before handing it to Everett.
+
+### Tuesday localization and MPPI handoff
+
+| What you see | What to do |
+|---|---|
+| `Missing or empty serialized SLAM file` | Check that `graph:=` ends in `/track` inside Monday's session on the Jetson. Confirm both `track.posegraph` and `track.data` are present and nonempty. |
+| `LOCALIZATION BLOCKED` or `Waiting for an initial map pose` | Read the rest of the line first. If fusion, EKF or LiDAR is missing, fix that stream. In manual mode, wait for the prompt from the localization terminal, then use **2D Pose Estimate** in RViz. Enter the actual position and drag toward the front of the car. |
+| Ready is false, the scan is offset, or the car was picked up | Keep MPPI stopped. If the initial guess is wrong, give a better pose. If the car was lifted or carried, place it flat, restart localization, and initialize again. Check scan alignment and `/localization/ready` before restarting MPPI. |
+| Everett starts MPPI but the car stays still | Confirm Everett can receive `/localization/pose` and `/localization/ready` on domain 51. Verify his CSV is from Monday's session and exists on the machine running MPPI. With the car secured, check LB/RB and the controller publisher using `ros2 topic info /drive -v`. If a controller traceback appears, give Everett the first error. |
+
+For a localization problem, these are the useful checks on the Jetson or on Everett's computer with the same ROS settings. Run them one at a time:
+
+```bash
+ros2 topic echo /localization/ready --once
+ros2 topic echo /localization/pose --once
+ros2 run tf2_ros tf2_echo map base_link
+```
+
+If you need help, share the **terminal number, command, and first error**, plus a screenshot of the RViz scan and map when the issue involves alignment.
+
+
