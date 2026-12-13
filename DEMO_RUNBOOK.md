@@ -16,13 +16,13 @@ git pull --ff-only origin feature/slam-race-ready
 bash scripts/build_car.sh
 ```
 
-**On the Ubuntu laptop (UTM), outside SSH**, use the same branch in `~/car2_replay_ws`. If you need a fresh copy:
+**On the Ubuntu laptop, outside SSH**, use the same branch in `~/car2_replay_ws`. If you need a fresh copy:
 
 ```bash
 git clone -b feature/slam-race-ready https://github.com/ITingLee/f1tenth_car2_imu_fusion.git ~/car2_replay_ws
 ```
 
-**Janine: install the centerline packages before Monday.** Run this in the Ubuntu/UTM terminal, outside SSH:
+**Janine: install the centerline packages before Monday.** Run this in the Ubuntu terminal, outside SSH:
 
 ```bash
 sudo apt update
