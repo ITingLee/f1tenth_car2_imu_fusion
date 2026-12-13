@@ -149,3 +149,23 @@ Start with a short test. To end the run, release RB and have Everett stop MPPI f
 - **RViz shows no data:** check that the laptop and Jetson are on the same network and ROS domain 51. The laptop runs RViz locally.
 - **Localization cannot load the map:** confirm the path points to Monday's session and that it contains both `track.posegraph` and `track.data`.
 - **The centerline script reports a missing Python package:** on Ubuntu, install `python3-numpy python3-scipy python3-skimage python3-pil python3-yaml python3-matplotlib python3-networkx` with `sudo apt install`.
+
+- ## Optional: tune Disparity Extender during Monday mapping
+
+Start with the defaults. To change a setting, release **RB**, wait for the car to stop, and stop Disparity with **Ctrl+C** in its SSH terminal. Leave mapping running. Restart Disparity and add one `-p name:=value` option. For example, if the car consistently drives too close to a side wall, try increasing the clearance target from 0.45 m to 0.50 m:
+
+```bash
+bash ~/car2_ws/scripts/car.sh car1 disparity \
+  -p side_target_clearance:=0.50
+```
+
+| Setting | Default | When to adjust |
+|---|---:|---|
+| `side_target_clearance` | 0.45 m | Increase slightly if wall correction starts too late. |
+| `side_steering_gain` / `side_max_correction` | 0.65 rad/m / 0.08 rad | If the wall correction makes the car swing back and forth, try lowering one of these. The gain changes how strongly it responds and the cap limits the added steering. |
+| `min_speed` / `max_speed` | 0.55 / 0.60 m/s | If the car approaches bends too fast, try lowering `max_speed` toward `min_speed`. Keep `min_speed <= max_speed` and confirm the car still moves reliably. |
+
+After each change, test the same short stretch and one turn. If behavior gets worse, stop and restart with the plain command to restore defaults. Keep the front and side stop distances (0.55 m and 0.22 m) and the watchdogs enabled. If it repeatedly stops, read the warning and finish the lap with manual control if needed.
+
+The disparity threshold (0.25 m) and the safety margin (0.18 m) are constants in the current Python code. The `-p` options above apply only to the Disparity node used for mapping.
+
