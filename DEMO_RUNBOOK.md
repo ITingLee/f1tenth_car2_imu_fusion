@@ -43,11 +43,6 @@ bash ~/car2_ws/scripts/car.sh car1 mapping \
   start_controller:=false wheel_vx_sign:=-1.0
 ```
 
-In another SSH terminal, check fusion. Wait for `data: true` before driving.
-
-```bash
-bash ~/car2_ws/scripts/car.sh car1 check
-```
 
 **3. Open RViz and drive a lap.** On the **laptop, outside SSH**, open the live mapping view:
 
