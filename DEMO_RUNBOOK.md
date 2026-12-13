@@ -31,7 +31,7 @@ sudo apt install -y python3-numpy python3-scipy python3-skimage python3-pil \
 python3 ~/car2_replay_ws/src/f1tenth_control/scripts/extract_centerline.py --help
 ```
 
-The last command should print the script's options. RViz needs ROS 2 Jazzy on UTM. If Jazzy is installed and `rviz2` is missing after sourcing it, install RViz there:
+The last command should print the script's options. RViz needs ROS 2 Jazzy. If Jazzy is installed and `rviz2` is missing after sourcing it, install RViz there:
 
 ```bash
 sudo apt install -y ros-jazzy-rviz2
