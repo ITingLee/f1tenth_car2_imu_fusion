@@ -90,25 +90,35 @@ bash ~/car2_ws/scripts/car.sh car1 save-session
 
 Copy the full directory printed after **`Session saved:`**. The session includes the map image and the two files needed to reload the SLAM pose graph. Once the save succeeds, stop mapping with `Ctrl+C` and let the recorder finish before moving the car.
 
-**5. Generate and package the centerline.** Run the three blocks below in the **same laptop terminal, outside SSH**. Paste the exact directory printed after `Session saved:`, without the `/track` suffix.
+**5. Generate and package the centerline.** Use the **same UTM terminal, outside SSH**, for all four blocks below. Enter only the Jetson IP. The first block finds the newest Car 1 session with a nonempty `session.json`.
 
 ```bash
 read -rp 'Jetson IP: ' car_ip
-read -rp 'Saved session directory: ' session_dir
-result_dir="$HOME/Downloads/car1_results/$(basename "$session_dir")"
-mkdir -p "$result_dir/map"
-scp "orin@$car_ip:$session_dir/track.yaml" \
-    "orin@$car_ip:$session_dir/track.pgm" \
-    "orin@$car_ip:$session_dir/track.posegraph" \
-    "orin@$car_ip:$session_dir/track.data" \
-    "orin@$car_ip:$session_dir/session.json" "$result_dir/map/"
+latest_map=$(ssh "orin@$car_ip" 'find "$HOME/car2_ws/maps" -mindepth 2 -maxdepth 2 -type f -name session.json -path "*/car1_session_*/session.json" -size +0c -printf "%h\n" | sort | tail -n 1')
+printf 'Session: %s\n' "$latest_map"
 ```
 
-After the copy succeeds, run the extractor. `ccw` is counterclockwise. Use `cw` for clockwise.
+Compare the printed path with the `Session saved:` line from Step 4. If it is empty or from an older run, check SSH and the save result before continuing.
+
+```bash
+if [ -n "$latest_map" ]; then
+  result_dir="$HOME/Downloads/car1_results/$(basename "$latest_map")"
+  mkdir -p "$result_dir/map" &&
+  scp "orin@$car_ip:$latest_map/track.yaml" \
+      "orin@$car_ip:$latest_map/track.pgm" \
+      "orin@$car_ip:$latest_map/track.posegraph" \
+      "orin@$car_ip:$latest_map/track.data" \
+      "orin@$car_ip:$latest_map/session.json" "$result_dir/map/"
+else
+  echo 'No saved session found. Check SSH and save-session before continuing.'
+fi
+```
+
+After the copy succeeds, run the extractor. It lists waypoints **counterclockwise** around the loop by default. Add `--direction cw` to the Python command only if the car will drive the loop clockwise.
 
 ```bash
 python3 ~/car2_replay_ws/src/f1tenth_control/scripts/extract_centerline.py \
-  "$result_dir/map/track.yaml" --output-dir "$result_dir/centerline" --direction ccw
+  "$result_dir/map/track.yaml" --output-dir "$result_dir/centerline"
 xdg-open "$result_dir/centerline/centerline_preview.png"
 cat "$result_dir/centerline/centerline_report.json"
 ```
@@ -130,6 +140,8 @@ scp -r "$result_dir/race_track" "orin@$car_ip:~/car2_ws/"
 ```
 
 **Before leaving:** confirm the upload succeeded and keep the laptop's `race_track/` copy and start photo. If Everett runs MPPI on a separate computer, give him the CSV from this package. On the Jetson, this replaces the working copy of the tracked `race_track/` files, so Git may list local changes afterward. Leave the saved demo files in place for Tuesday.
+
+
 
 ## Tuesday: localize and hand over to Everett
 
